@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lulu Cover Maker</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='4' fill='%230e1526'/><text x='16' y='22' text-anchor='middle' fill='%23d4af37' font-size='18'>C</text></svg>">
+    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/api/font-faces.css">
+    <!-- Shoelace Web Components -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@shoelace-style/shoelace@2.19.1/cdn/themes/dark.css">
+    <script type="module" src="https://cdn.jsdelivr.net/npm/@shoelace-style/shoelace@2.19.1/cdn/shoelace-autoloader.js"></script>
+</head>
+<body>
+    <header class="app-header">
+        <div class="header-left">
+            <h1>Cover Maker</h1>
+            <span class="header-badge">Lulu Print-Ready</span>
+            <span id="autosave-badge" class="autosave-badge">Saved</span>
+            <nav class="header-tabs">
+                <button class="header-tab active" data-tab="designer">Designer</button>
+                <button class="header-tab" data-tab="fonts">Fonts</button>
+            </nav>
+        </div>
+        <div class="header-right">
+            <div class="project-controls">
+                <select id="project-select" class="input project-dropdown" title="Load a saved project">
+                    <option value="">Projects...</option>
+                </select>
+                <button id="btn-save-project" class="btn btn-ghost" title="Save as project">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M13 1H3a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2V3a2 2 0 00-2-2z" stroke="currentColor" stroke-width="1.5"/><path d="M5 1v4h6V1M5 15v-5h6v5" stroke="currentColor" stroke-width="1.5"/></svg>
+                    Save
+                </button>
+                <button id="btn-save-config-now" class="btn btn-ghost" title="Save everything now (images, adjustments, settings)">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 2v8M5 7l3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 11v2a2 2 0 002 2h8a2 2 0 002-2v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    Save All
+                </button>
+                <button id="btn-delete-project" class="btn btn-ghost" title="Delete current project">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                </button>
+            </div>
+            <button id="btn-iterm" class="btn btn-ghost" title="Open iTerm2 to project directory">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1" y="2" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M4 7l3 2-3 2M8 11h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                Terminal
+            </button>
+        </div>
+    </header>
+
+    <main class="app-main">
+        <!-- LEFT: Settings Panel -->
+        <aside class="panel panel-settings">
+            <div class="panel-scroll">
+                <!-- Book Specs -->
+                <section class="settings-group">
+                    <h3 class="group-title">Book Specifications</h3>
+
+                    <div class="template-import">
+                        <button id="btn-import-template" class="btn btn-ghost btn-small" title="Import specs from a Lulu cover template PDF">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2v8M5 7l3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 11v2a2 2 0 002 2h8a2 2 0 002-2v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                            Import Lulu Template
+                        </button>
+                        <input type="file" id="template-file-input" accept=".pdf" hidden>
+                        <span id="template-status" class="template-status"></span>
+                    </div>
+
+                    <label class="field">
+                        <span class="field-label">Trim Size</span>
+                        <select id="trim-size" class="input"></select>
+                    </label>
+
+                    <label class="field">
+                        <span class="field-label">Page Count</span>
+                        <input type="number" id="page-count" class="input" value="326" min="24" max="800" step="2">
+                    </label>
+
+                    <label class="field">
+                        <span class="field-label">Paper Type</span>
+                        <select id="paper-type" class="input"></select>
+                    </label>
+
+                    <label class="field">
+                        <span class="field-label">Binding</span>
+                        <select id="binding" class="input">
+                            <option value="paperback">Perfect Bound (Paperback)</option>
+                            <option value="hardcover">Case Wrap (Hardcover)</option>
+                        </select>
+                    </label>
+
+                    <div class="info-grid" id="dimensions-info">
+                        <div class="info-item">
+                            <span class="info-label">Spine Width</span>
+                            <span class="info-value" id="info-spine">&mdash;</span>
+                        </div>
+                        <div class="info-item">
+                            <span class="info-label">Max Spine Text</span>
+                            <span class="info-value" id="info-spine-text">&mdash;</span>
+                        </div>
+                        <div class="info-item">
+                            <span class="info-label">Spread Size</span>
+                            <span class="info-value" id="info-spread">&mdash;</span>
+                        </div>
+                        <div class="info-item">
+                            <span class="info-label">Trim Size</span>
+                            <span class="info-value" id="info-trim">&mdash;</span>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Colors -->
+                <section class="settings-group">
+                    <h3 class="group-title">Colors</h3>
+                    <div class="color-list">
+                        <div class="color-row">
+                            <span class="field-label">Background</span>
+                            <input type="color" id="bg-color" value="#0e1526" class="input-color">
+                            <input type="text" class="input input-hex" id="bg-color-hex" value="#0e1526" data-color="bg-color" maxlength="7">
+                        </div>
+                        <div class="color-row">
+                            <span class="field-label">Text (default)</span>
+                            <input type="color" id="text-color" value="#d4af37" class="input-color">
+                            <input type="text" class="input input-hex" id="text-color-hex" value="#d4af37" data-color="text-color" maxlength="7">
+                        </div>
+                        <div class="color-row">
+                            <span class="field-label">Accent</span>
+                            <input type="color" id="accent-color" value="#d4af37" class="input-color">
+                            <input type="text" class="input input-hex" id="accent-color-hex" value="#d4af37" data-color="accent-color" maxlength="7">
+                        </div>
+                        <div class="color-row">
+                            <span class="field-label">Spine BG</span>
+                            <input type="color" id="spine-color" value="#0a0f1a" class="input-color">
+                            <input type="text" class="input input-hex" id="spine-color-hex" value="#0a0f1a" data-color="spine-color" maxlength="7">
+                        </div>
+                        <!-- Spine text color moved inline to Spine section -->
+                    </div>
+                    <div class="color-info" id="color-info"></div>
+                </section>
+
+                <!-- Ornament / Divider -->
+                <section class="settings-group">
+                    <h3 class="group-title">Ornament Divider</h3>
+                    <label class="field">
+                        <span class="field-label">Style</span>
+                        <select id="ornament" class="input">
+                            <option value="diamond-rule" selected>Diamond Rule</option>
+                            <option value="double-rule">Double Rule</option>
+                            <option value="fleuron">Fleuron</option>
+                            <option value="dots">Three Dots</option>
+                            <option value="wave">Wave</option>
+                            <option value="stars">Stars</option>
+                            <option value="simple-rule">Simple Rule</option>
+                            <option value="none">None</option>
+                        </select>
+                    </label>
+                </section>
+
+                <!-- Fade Overlays -->
+                <section class="settings-group">
+                    <h3 class="group-title">Fade Overlays</h3>
+                    <div id="fade-list"></div>
+                    <button id="btn-add-fade" class="btn btn-ghost btn-full btn-sm" style="margin-top:6px">+ Add Fade</button>
+                </section>
+
+                <!-- Options -->
+                <section class="settings-group">
+                    <h3 class="group-title">Options</h3>
+                    <label class="checkbox-field">
+                        <input type="checkbox" id="proof-mode" checked>
+                        <span>Show proof guides (trim, safety, wrap)</span>
+                    </label>
+                    <label class="checkbox-field">
+                        <input type="checkbox" id="show-barcode">
+                        <span>Show barcode / ISBN area</span>
+                    </label>
+                </section>
+            </div>
+        </aside>
+
+        <!-- CENTER: Canvas Preview -->
+        <section class="panel panel-preview">
+            <div class="preview-toolbar">
+                <span class="preview-label" id="preview-dimensions">Cover Preview</span>
+                <div class="preview-zoom">
+                    <button id="zoom-out" class="btn btn-icon" title="Zoom out">&minus;</button>
+                    <span id="zoom-level">100%</span>
+                    <button id="zoom-in" class="btn btn-icon" title="Zoom in">+</button>
+                    <button id="zoom-fit" class="btn btn-icon" title="Fit to view">&#8862;</button>
+                </div>
+            </div>
+            <div class="canvas-toolbar">
+                <button id="btn-add-text" class="btn btn-ghost btn-sm" title="Add text element">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2 3h12M5 3v10M11 3v10M4 13h2M10 13h2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    Text
+                </button>
+                <button id="btn-add-shape" class="btn btn-ghost btn-sm" title="Add rectangle">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="1" stroke="currentColor" stroke-width="1.5"/></svg>
+                    Shape
+                </button>
+                <button id="btn-add-image" class="btn btn-ghost btn-sm" title="Add image element">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="2" y="2" width="12" height="12" rx="1" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="5.5" r="1.5" stroke="currentColor" stroke-width="1"/><path d="M2 11l3-3 2 2 3-4 4 5" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg>
+                    Image
+                </button>
+                <div class="toolbar-separator"></div>
+                <button id="btn-to-elements" class="btn btn-ghost btn-sm" title="Reset all text positions to their default layout positions">
+                    Reset Layout
+                </button>
+            </div>
+            <div id="element-props" class="element-props" hidden>
+                <span class="prop-name" id="prop-el-name">—</span>
+                <div class="prop-group">
+                    <label>X</label>
+                    <input type="number" id="prop-x" class="prop-input prop-input-sm" step="0.01">
+                </div>
+                <div class="prop-group">
+                    <label>Y</label>
+                    <input type="number" id="prop-y" class="prop-input prop-input-sm" step="0.01">
+                </div>
+                <div class="prop-group">
+                    <label>W</label>
+                    <input type="number" id="prop-w" class="prop-input prop-input-sm" step="0.01" min="0.1">
+                </div>
+                <div class="prop-group">
+                    <label>H</label>
+                    <input type="number" id="prop-h" class="prop-input prop-input-sm" step="0.01" min="0.1">
+                </div>
+                <div class="prop-group">
+                    <label>Rot</label>
+                    <input type="number" id="prop-rot" class="prop-input prop-input-sm" step="1">
+                </div>
+                <div class="prop-group">
+                    <label>Opacity</label>
+                    <input type="range" id="prop-opacity" min="0" max="1" step="0.05" style="width:60px">
+                </div>
+                <div class="prop-group prop-snap" id="prop-snap-group" hidden>
+                    <button id="prop-snap-spine" class="btn btn-ghost btn-sm" title="Snap to spine zone">Spine</button>
+                    <button id="prop-snap-front" class="btn btn-ghost btn-sm" title="Snap to front cover">Front</button>
+                    <button id="prop-snap-back" class="btn btn-ghost btn-sm" title="Snap to back cover">Back</button>
+                </div>
+                <button id="prop-delete" class="btn btn-ghost btn-sm" style="color:var(--danger);margin-left:auto" title="Delete element">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                </button>
+            </div>
+            <div id="image-adjustments" class="image-adjustments" hidden>
+                <div class="adj-row">
+                    <label>Brightness</label>
+                    <input type="range" id="adj-brightness" min="0" max="200" value="100">
+                    <span class="adj-value" id="adj-brightness-val">100</span>
+                </div>
+                <div class="adj-row">
+                    <label>Contrast</label>
+                    <input type="range" id="adj-contrast" min="0" max="200" value="100">
+                    <span class="adj-value" id="adj-contrast-val">100</span>
+                </div>
+                <div class="adj-row">
+                    <label>Saturation</label>
+                    <input type="range" id="adj-saturate" min="0" max="200" value="100">
+                    <span class="adj-value" id="adj-saturate-val">100</span>
+                </div>
+                <div class="adj-row">
+                    <label>Shadows</label>
+                    <input type="range" id="adj-shadows" min="-100" max="100" value="0">
+                    <span class="adj-value" id="adj-shadows-val">0</span>
+                </div>
+                <div class="adj-row">
+                    <label>Black Point</label>
+                    <input type="range" id="adj-blackpoint" min="0" max="100" value="0">
+                    <span class="adj-value" id="adj-blackpoint-val">0</span>
+                </div>
+                <button id="adj-reset" class="btn btn-ghost btn-sm">Reset</button>
+            </div>
+            <div class="preview-container" id="preview-container">
+                <canvas id="cover-canvas"></canvas>
+            </div>
+        </section>
+
+        <!-- RIGHT: Content Panel -->
+        <aside class="panel panel-content">
+            <div class="panel-scroll">
+                <!-- Front Cover -->
+                <section class="settings-group">
+                    <h3 class="group-title">Front Cover</h3>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">Hebrew Title</span>
+                            <input type="color" id="hebrew-title-color" class="input-color-sm" value="#d4af37" title="Hebrew title color">
+                        </div>
+                        <input type="text" id="hebrew-title" class="input input-rtl" dir="rtl" value="תהלים" placeholder="Hebrew title (no nikkud)">
+                        <div class="font-controls">
+                            <select id="hebrew-font" class="input font-select font-select-inline" data-default="FrankRuhlLibre" data-lang="he"></select>
+                            <input type="range" id="hebrew-title-size" class="font-size-slider" min="16" max="120" value="54" title="Font size">
+                            <span class="font-size-val">54</span>
+                        </div>
+                        <div class="spacing-controls">
+                            <label class="spacing-label" title="Letter spacing">Ls</label>
+                            <input type="range" id="hebrew-title-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="0" data-field="letterspacing">
+                            <span class="spacing-val">0</span>
+                            <label class="spacing-label" title="Line height">Lh</label>
+                            <input type="range" id="hebrew-title-lineheight" class="spacing-slider" min="0.8" max="3" step="0.05" value="1.3" data-field="lineheight">
+                            <span class="spacing-val">1.3</span>
+                            <label class="spacing-label" title="Opacity">Op</label>
+                            <input type="range" id="hebrew-title-opacity" class="spacing-slider" min="0" max="1" step="0.05" value="1" data-field="opacity">
+                            <span class="spacing-val">1</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">English Title</span>
+                            <input type="color" id="title-color" class="input-color-sm" value="#d4af37" title="Title color">
+                        </div>
+                        <textarea id="title" class="input textarea" rows="2" placeholder="Book Title">Tehillim</textarea>
+                        <div class="font-controls">
+                            <select id="title-font" class="input font-select font-select-inline" data-default="EBGaramond" data-lang="en"></select>
+                            <input type="range" id="title-size" class="font-size-slider" min="8" max="120" value="42" title="Font size">
+                            <span class="font-size-val">42</span>
+                        </div>
+                        <div class="spacing-controls">
+                            <label class="spacing-label" title="Letter spacing">Ls</label>
+                            <input type="range" id="title-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="0" data-field="letterspacing">
+                            <span class="spacing-val">0</span>
+                            <label class="spacing-label" title="Line height">Lh</label>
+                            <input type="range" id="title-lineheight" class="spacing-slider" min="0.8" max="3" step="0.05" value="1.2" data-field="lineheight">
+                            <span class="spacing-val">1.2</span>
+                            <label class="spacing-label" title="Opacity">Op</label>
+                            <input type="range" id="title-opacity" class="spacing-slider" min="0" max="1" step="0.05" value="1" data-field="opacity">
+                            <span class="spacing-val">1</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">Subtitle</span>
+                            <input type="color" id="subtitle-color" class="input-color-sm" value="#d4af37" title="Subtitle color">
+                        </div>
+                        <textarea id="subtitle" class="input textarea" rows="2" placeholder="Subtitle (optional)">The Book of Psalms</textarea>
+                        <div class="font-controls">
+                            <select id="subtitle-font" class="input font-select font-select-inline" data-default="EBGaramond" data-lang="en"></select>
+                            <input type="range" id="subtitle-size" class="font-size-slider" min="8" max="72" value="16" title="Font size">
+                            <span class="font-size-val">16</span>
+                        </div>
+                        <div class="spacing-controls">
+                            <label class="spacing-label" title="Letter spacing">Ls</label>
+                            <input type="range" id="subtitle-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="0" data-field="letterspacing">
+                            <span class="spacing-val">0</span>
+                            <label class="spacing-label" title="Line height">Lh</label>
+                            <input type="range" id="subtitle-lineheight" class="spacing-slider" min="0.8" max="3" step="0.05" value="1.5" data-field="lineheight">
+                            <span class="spacing-val">1.5</span>
+                            <label class="spacing-label" title="Opacity">Op</label>
+                            <input type="range" id="subtitle-opacity" class="spacing-slider" min="0" max="1" step="0.05" value="1" data-field="opacity">
+                            <span class="spacing-val">1</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">Author / Attribution</span>
+                            <input type="color" id="author-color" class="input-color-sm" value="#d4af37" title="Author color">
+                        </div>
+                        <input type="text" id="author" class="input" value="IsraelFineArt" placeholder="Author Name">
+                        <div class="font-controls">
+                            <select id="author-font" class="input font-select font-select-inline" data-default="EBGaramond" data-lang="en"></select>
+                            <input type="range" id="author-size" class="font-size-slider" min="8" max="72" value="14" title="Font size">
+                            <span class="font-size-val">14</span>
+                        </div>
+                        <div class="spacing-controls">
+                            <label class="spacing-label" title="Letter spacing">Ls</label>
+                            <input type="range" id="author-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="3" data-field="letterspacing">
+                            <span class="spacing-val">3</span>
+                            <label class="spacing-label" title="Line height">Lh</label>
+                            <input type="range" id="author-lineheight" class="spacing-slider" min="0.8" max="3" step="0.05" value="1.3" data-field="lineheight">
+                            <span class="spacing-val">1.3</span>
+                            <label class="spacing-label" title="Opacity">Op</label>
+                            <input type="range" id="author-opacity" class="spacing-slider" min="0" max="1" step="0.05" value="1" data-field="opacity">
+                            <span class="spacing-val">1</span>
+                        </div>
+                    </div>
+
+                    <!-- Front Cover Image -->
+                    <div class="upload-zone" id="front-upload-zone">
+                        <div class="upload-content" id="front-upload-content">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                            <span>Drop front cover image or click</span>
+                        </div>
+                        <input type="file" id="front-image-input" accept="image/*" hidden>
+                        <img id="front-image-preview" class="upload-preview" hidden>
+                        <button id="front-image-clear" class="btn-clear" hidden title="Remove image">&times;</button>
+                        <button id="front-image-edit" class="btn-edit-crop" hidden title="Edit crop & position">Edit</button>
+                    </div>
+                    <div id="front-slot-adj" class="slot-adjustments" hidden>
+                        <div class="slot-adj-row"><label>Zoom</label><input type="range" data-slot="front" data-prop="imageZoom" min="0.5" max="3" step="0.05" value="1"><span>1</span></div>
+                        <div class="slot-adj-row"><label>Pan X</label><input type="range" data-slot="front" data-prop="panX" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                        <div class="slot-adj-row"><label>Pan Y</label><input type="range" data-slot="front" data-prop="panY" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                        <div class="slot-adj-row"><label>Brightness</label><input type="range" data-slot="front" data-prop="brightness" min="0" max="200" value="100"><span>100</span></div>
+                        <div class="slot-adj-row"><label>Contrast</label><input type="range" data-slot="front" data-prop="contrast" min="0" max="200" value="100"><span>100</span></div>
+                        <div class="slot-adj-row"><label>Saturation</label><input type="range" data-slot="front" data-prop="saturate" min="0" max="200" value="100"><span>100</span></div>
+                        <div class="slot-adj-row"><label>Shadows</label><input type="range" data-slot="front" data-prop="shadows" min="-100" max="100" value="0"><span>0</span></div>
+                        <div class="slot-adj-row"><label>Black Point</label><input type="range" data-slot="front" data-prop="blackPoint" min="0" max="100" value="0"><span>0</span></div>
+                        <button class="btn btn-ghost btn-sm slot-adj-reset" data-slot="front">Reset</button>
+                    </div>
+                </section>
+
+                <!-- Spine -->
+                <section class="settings-group">
+                    <h3 class="group-title">Spine</h3>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">Spine Text (English)</span>
+                            <input type="color" id="spine-text-color" class="input-color-sm" value="#d4af37" title="Spine English text color">
+                        </div>
+                        <input type="text" id="spine-text" class="input" value="Tehillim &mdash; The Book of Psalms" placeholder="Title &mdash; Author">
+                        <div class="font-controls">
+                            <select id="spine-font" class="input font-select font-select-inline" data-default="EBGaramond" data-lang="en"></select>
+                            <input type="range" id="spine-size" class="font-size-slider" min="6" max="48" value="9" title="Font size">
+                            <span class="font-size-val">9</span>
+                        </div>
+                        <div class="font-controls">
+                            <select id="spine-weight" class="input" style="width:70px;font-size:10px" title="Font weight">
+                                <option value="100">Thin</option>
+                                <option value="300">Light</option>
+                                <option value="400" selected>Regular</option>
+                                <option value="500">Medium</option>
+                                <option value="600">Semi Bold</option>
+                                <option value="700">Bold</option>
+                                <option value="900">Black</option>
+                            </select>
+                            <label class="checkbox-field" style="margin:0;gap:3px;font-size:10px" title="Italic">
+                                <input type="checkbox" id="spine-italic"> <i>Italic</i>
+                            </label>
+                            <label class="field-label-sm" style="margin-left:auto">Opacity</label>
+                            <input type="range" id="spine-opacity" class="spacing-slider" min="0" max="100" value="100" title="English text opacity" style="max-width:60px">
+                            <span class="spacing-val">100</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">Spine Text (Hebrew)</span>
+                            <input type="color" id="spine-hebrew-color" class="input-color-sm" value="#d4af37" title="Spine Hebrew text color">
+                        </div>
+                        <input type="text" id="spine-hebrew" class="input input-rtl" dir="rtl" value="תהלים" placeholder="Hebrew spine text">
+                        <div class="font-controls">
+                            <select id="spine-hebrew-font" class="input font-select font-select-inline" data-default="FrankRuhlLibre" data-lang="he"></select>
+                            <input type="range" id="spine-hebrew-size" class="font-size-slider" min="6" max="48" value="9" title="Hebrew font size">
+                            <span class="font-size-val">9</span>
+                        </div>
+                        <div class="font-controls">
+                            <select id="spine-hebrew-weight" class="input" style="width:70px;font-size:10px" title="Font weight">
+                                <option value="100">Thin</option>
+                                <option value="300">Light</option>
+                                <option value="400">Regular</option>
+                                <option value="500">Medium</option>
+                                <option value="600">Semi Bold</option>
+                                <option value="700" selected>Bold</option>
+                                <option value="900">Black</option>
+                            </select>
+                            <label class="checkbox-field" style="margin:0;gap:3px;font-size:10px" title="Italic">
+                                <input type="checkbox" id="spine-hebrew-italic"> <i>Italic</i>
+                            </label>
+                            <label class="field-label-sm" style="margin-left:auto">Opacity</label>
+                            <input type="range" id="spine-hebrew-opacity" class="spacing-slider" min="0" max="100" value="100" title="Hebrew text opacity" style="max-width:60px">
+                            <span class="spacing-val">100</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <span class="field-label">Position — Both</span>
+                        <div class="font-controls">
+                            <label class="field-label-sm">X</label>
+                            <input type="range" id="spine-offset-x" class="spacing-slider" min="-200" max="200" value="0" title="Both: shift along spine">
+                            <span class="spacing-val">0</span>
+                            <label class="field-label-sm" style="margin-left:6px">Y</label>
+                            <input type="range" id="spine-offset-y" class="spacing-slider" min="-50" max="50" value="0" title="Both: shift across spine">
+                            <span class="spacing-val">0</span>
+                        </div>
+                        <span class="field-label" style="margin-top:4px">Position — English</span>
+                        <div class="font-controls">
+                            <label class="field-label-sm">X</label>
+                            <input type="range" id="spine-eng-offset-x" class="spacing-slider" min="-200" max="200" value="0" title="English: shift along spine">
+                            <span class="spacing-val">0</span>
+                            <label class="field-label-sm" style="margin-left:6px">Y</label>
+                            <input type="range" id="spine-eng-offset-y" class="spacing-slider" min="-50" max="50" value="0" title="English: shift across spine">
+                            <span class="spacing-val">0</span>
+                        </div>
+                        <span class="field-label" style="margin-top:4px">Position — Hebrew</span>
+                        <div class="font-controls">
+                            <label class="field-label-sm">X</label>
+                            <input type="range" id="spine-heb-offset-x" class="spacing-slider" min="-200" max="200" value="0" title="Hebrew: shift along spine">
+                            <span class="spacing-val">0</span>
+                            <label class="field-label-sm" style="margin-left:6px">Y</label>
+                            <input type="range" id="spine-heb-offset-y" class="spacing-slider" min="-50" max="50" value="0" title="Hebrew: shift across spine">
+                            <span class="spacing-val">0</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <span class="field-label">Separator</span>
+                        <div class="font-controls">
+                            <select id="spine-separator" class="input" style="flex:1;font-size:11px">
+                                <option value="bullet" selected>&bull; Bullet</option>
+                                <option value="dash">&mdash; Dash</option>
+                                <option value="dot">&middot; Middle Dot</option>
+                                <option value="pipe">| Pipe</option>
+                                <option value="diamond">&#9670; Diamond</option>
+                                <option value="star">&#10038; Star</option>
+                                <option value="fleur">&#9883; Fleur</option>
+                                <option value="none">None</option>
+                            </select>
+                        </div>
+                        <div class="font-controls">
+                            <label class="field-label-sm">Size</label>
+                            <input type="range" id="spine-separator-size" class="font-size-slider" min="4" max="36" value="9" title="Separator font size">
+                            <span class="font-size-val">9</span>
+                            <label class="field-label-sm" style="margin-left:6px">Gap</label>
+                            <input type="range" id="spine-separator-gap" class="spacing-slider" min="0" max="40" value="10" title="Space between text and separator">
+                            <span class="spacing-val">10</span>
+                        </div>
+                    </div>
+
+                    <div class="spine-band-section">
+                        <label class="checkbox-field">
+                            <input type="checkbox" id="spine-band-enabled">
+                            <span>Extend spine band onto covers</span>
+                        </label>
+                        <div id="spine-band-controls" class="spine-band-controls" hidden>
+                            <p class="field-hint">Lulu recommends extending the spine color at least 0.5" onto each cover to hide trim variance.</p>
+                            <div class="spine-band-row">
+                                <label class="field field-sm">
+                                    <span class="field-label">Back (in)</span>
+                                    <input type="number" id="spine-band-left" class="input" value="0.5" min="0" max="3" step="0.125">
+                                </label>
+                                <label class="field field-sm">
+                                    <span class="field-label">Front (in)</span>
+                                    <input type="number" id="spine-band-right" class="input" value="0.5" min="0" max="3" step="0.125">
+                                </label>
+                            </div>
+                            <label class="checkbox-field">
+                                <input type="checkbox" id="spine-band-gradient" checked>
+                                <span>Fade edges (gradient blend)</span>
+                            </label>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Back Cover -->
+                <section class="settings-group">
+                    <h3 class="group-title">Back Cover</h3>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">Heading</span>
+                            <input type="color" id="back-title-color" class="input-color-sm" value="#d4af37" title="Back heading color">
+                        </div>
+                        <input type="text" id="back-title" class="input" value="The Book of Psalms" placeholder="Back cover heading (optional)">
+                        <div class="font-controls">
+                            <select id="back-title-font" class="input font-select font-select-inline" data-default="EBGaramond" data-lang="en"></select>
+                            <input type="range" id="back-title-size" class="font-size-slider" min="8" max="72" value="18" title="Font size">
+                            <span class="font-size-val">18</span>
+                        </div>
+                        <div class="spacing-controls">
+                            <label class="spacing-label" title="Letter spacing">Ls</label>
+                            <input type="range" id="back-title-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="0" data-field="letterspacing">
+                            <span class="spacing-val">0</span>
+                            <label class="spacing-label" title="Line height">Lh</label>
+                            <input type="range" id="back-title-lineheight" class="spacing-slider" min="0.8" max="3" step="0.05" value="1.3" data-field="lineheight">
+                            <span class="spacing-val">1.3</span>
+                            <label class="spacing-label" title="Opacity">Op</label>
+                            <input type="range" id="back-title-opacity" class="spacing-slider" min="0" max="1" step="0.05" value="1" data-field="opacity">
+                            <span class="spacing-val">1</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">Blurb / Description</span>
+                            <input type="color" id="back-text-color" class="input-color-sm" value="#d4af37" title="Back text color">
+                        </div>
+                        <textarea id="back-text" class="input textarea" rows="5" placeholder="Back cover text...">A beautiful bilingual edition presenting the complete Book of Psalms in the original Hebrew alongside a faithful English translation.
+
+Set in elegant typography with generous margins for reflection, this edition honors the timeless poetry of King David and the tradition of sacred song that has sustained generations.</textarea>
+                        <div class="font-controls">
+                            <select id="back-text-font" class="input font-select font-select-inline" data-default="EBGaramond" data-lang="en"></select>
+                            <input type="range" id="back-text-size" class="font-size-slider" min="8" max="48" value="10" title="Font size">
+                            <span class="font-size-val">10</span>
+                        </div>
+                        <div class="spacing-controls">
+                            <label class="spacing-label" title="Letter spacing">Ls</label>
+                            <input type="range" id="back-text-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="0" data-field="letterspacing">
+                            <span class="spacing-val">0</span>
+                            <label class="spacing-label" title="Line height">Lh</label>
+                            <input type="range" id="back-text-lineheight" class="spacing-slider" min="0.8" max="3" step="0.05" value="1.65" data-field="lineheight">
+                            <span class="spacing-val">1.65</span>
+                            <label class="spacing-label" title="Opacity">Op</label>
+                            <input type="range" id="back-text-opacity" class="spacing-slider" min="0" max="1" step="0.05" value="1" data-field="opacity">
+                            <span class="spacing-val">1</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <div class="field-label-row">
+                            <span class="field-label">Hebrew Verse (decorative)</span>
+                            <input type="color" id="back-hebrew-color" class="input-color-sm" value="#d4af37" title="Back Hebrew color">
+                        </div>
+                        <textarea id="back-hebrew" class="input textarea input-rtl" dir="rtl" rows="2" placeholder="Optional Hebrew text for back cover">אשרי האיש אשר לא הלך בעצת רשעים ובדרך חטאים לא עמד ובמושב לצים לא ישב</textarea>
+                        <div class="font-controls">
+                            <select id="back-hebrew-font" class="input font-select font-select-inline" data-default="FrankRuhlLibre" data-lang="he"></select>
+                            <input type="range" id="back-hebrew-size" class="font-size-slider" min="8" max="72" value="13" title="Font size">
+                            <span class="font-size-val">13</span>
+                        </div>
+                        <div class="spacing-controls">
+                            <label class="spacing-label" title="Letter spacing">Ls</label>
+                            <input type="range" id="back-hebrew-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="0" data-field="letterspacing">
+                            <span class="spacing-val">0</span>
+                            <label class="spacing-label" title="Line height">Lh</label>
+                            <input type="range" id="back-hebrew-lineheight" class="spacing-slider" min="0.8" max="3" step="0.05" value="1.8" data-field="lineheight">
+                            <span class="spacing-val">1.8</span>
+                            <label class="spacing-label" title="Opacity">Op</label>
+                            <input type="range" id="back-hebrew-opacity" class="spacing-slider" min="0" max="1" step="0.05" value="1" data-field="opacity">
+                            <span class="spacing-val">1</span>
+                        </div>
+                    </div>
+                    <label class="field">
+                        <span class="field-label">ISBN</span>
+                        <input type="text" id="isbn" class="input" placeholder="978-0-000-00000-0 (optional)">
+                    </label>
+
+                    <!-- Back Cover Image -->
+                    <div class="upload-zone" id="back-upload-zone">
+                        <div class="upload-content" id="back-upload-content">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                            <span>Drop back cover image or click</span>
+                        </div>
+                        <input type="file" id="back-image-input" accept="image/*" hidden>
+                        <img id="back-image-preview" class="upload-preview" hidden>
+                        <button id="back-image-clear" class="btn-clear" hidden title="Remove image">&times;</button>
+                        <button id="back-image-edit" class="btn-edit-crop" hidden title="Edit crop & position">Edit</button>
+                    </div>
+                    <div id="back-slot-adj" class="slot-adjustments" hidden>
+                        <div class="slot-adj-row"><label>Zoom</label><input type="range" data-slot="back" data-prop="imageZoom" min="0.5" max="3" step="0.05" value="1"><span>1</span></div>
+                        <div class="slot-adj-row"><label>Pan X</label><input type="range" data-slot="back" data-prop="panX" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                        <div class="slot-adj-row"><label>Pan Y</label><input type="range" data-slot="back" data-prop="panY" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                        <div class="slot-adj-row"><label>Brightness</label><input type="range" data-slot="back" data-prop="brightness" min="0" max="200" value="100"><span>100</span></div>
+                        <div class="slot-adj-row"><label>Contrast</label><input type="range" data-slot="back" data-prop="contrast" min="0" max="200" value="100"><span>100</span></div>
+                        <div class="slot-adj-row"><label>Saturation</label><input type="range" data-slot="back" data-prop="saturate" min="0" max="200" value="100"><span>100</span></div>
+                        <div class="slot-adj-row"><label>Shadows</label><input type="range" data-slot="back" data-prop="shadows" min="-100" max="100" value="0"><span>0</span></div>
+                        <div class="slot-adj-row"><label>Black Point</label><input type="range" data-slot="back" data-prop="blackPoint" min="0" max="100" value="0"><span>0</span></div>
+                        <button class="btn btn-ghost btn-sm slot-adj-reset" data-slot="back">Reset</button>
+                    </div>
+                </section>
+
+                <!-- Shopify -->
+                <section class="settings-group">
+                    <h3 class="group-title">
+                        Shopify Media
+                        <span class="status-dot" id="shopify-status-dot" title="Not configured"></span>
+                    </h3>
+                    <div id="shopify-unconfigured">
+                        <label class="field">
+                            <span class="field-label">Store Domain</span>
+                            <input type="text" id="shopify-url" class="input" placeholder="mystore.myshopify.com">
+                        </label>
+                        <label class="field">
+                            <span class="field-label">Storefront Token</span>
+                            <input type="password" id="shopify-token" class="input" placeholder="Storefront access token">
+                        </label>
+                        <button id="btn-shopify-connect" class="btn btn-secondary btn-full">Connect</button>
+                    </div>
+                    <div id="shopify-configured" hidden>
+                        <div class="shopify-search">
+                            <input type="text" id="shopify-search" class="input" placeholder="Search products...">
+                            <button id="btn-shopify-search" class="btn btn-secondary">Search</button>
+                        </div>
+                        <div id="shopify-results" class="shopify-results"></div>
+                    </div>
+                </section>
+
+                <!-- Actions -->
+                <section class="settings-group actions-group">
+                    <button id="btn-generate" class="btn btn-primary btn-full">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6z" stroke="currentColor" stroke-width="2"/><path d="M14 2v6h6M12 18v-6M9 15l3 3 3-3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                        Generate Cover PDF
+                    </button>
+                    <div id="generate-status" class="status-message" hidden></div>
+                </section>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Fonts Page (hidden by default) -->
+    <div id="page-fonts" class="page-fonts" hidden>
+        <div class="fonts-page-header">
+            <h2>Font Browser</h2>
+            <p class="fonts-page-desc">Preview all available fonts. Drag & drop TTF files below to add new fonts.</p>
+            <div class="fonts-page-controls">
+                <input type="text" id="font-preview-text-en" class="input" value="Tehillim — The Book of Psalms" placeholder="English preview text" style="max-width:320px">
+                <input type="text" id="font-preview-text-he" class="input input-rtl" dir="rtl" value="תהלים — ספר תהלים לדוד" placeholder="Hebrew preview text" style="max-width:320px">
+            </div>
+            <div id="font-upload-zone" class="font-upload-zone">
+                <input type="file" id="font-file-input" accept=".ttf,.otf" multiple hidden>
+                <div class="font-upload-content">
+                    <span class="font-upload-icon">+</span>
+                    <span>Drop .ttf / .otf files here or <a href="#" id="font-upload-browse">browse</a></span>
+                </div>
+                <div id="font-upload-status" class="font-upload-status" hidden></div>
+            </div>
+        </div>
+        <div class="fonts-page-grid">
+            <div class="fonts-column">
+                <h3 class="fonts-column-title">English</h3>
+                <div id="font-list-en"></div>
+            </div>
+            <div class="fonts-column">
+                <h3 class="fonts-column-title">Hebrew</h3>
+                <div id="font-list-he"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Shopify Image Picker Modal -->
+    <div id="shopify-modal" class="modal" hidden>
+        <div class="modal-backdrop"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>Select Image</h3>
+                <button class="modal-close" id="modal-close">&times;</button>
+            </div>
+            <div class="modal-body" id="modal-images"></div>
+        </div>
+    </div>
+
+    <script src="/static/js/elements.js"></script>
+    <script src="/static/js/canvas.js"></script>
+    <script src="/static/js/cropper.js"></script>
+    <script src="/static/js/interaction.js"></script>
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

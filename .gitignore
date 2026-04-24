@@ -1,0 +1,7 @@
+uploads/
+output/
+config.json
+.env
+__pycache__/
+*.pyc
+.venv/

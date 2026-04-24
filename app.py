@@ -1,0 +1,659 @@
+#!/usr/bin/env python3
+"""
+Lulu Book Cover Maker — Flask web application.
+Run: python3 app.py
+Open: http://localhost:5050
+"""
+
+import json
+import os
+import subprocess
+import uuid
+
+from dotenv import load_dotenv
+load_dotenv()
+
+from flask import Flask, render_template, request, jsonify, send_file
+
+from cover_config import (
+    calculate_spread, get_trim_size_options, get_paper_type_options,
+    PAPER_TYPES, BINDING_TYPES, LULU_TRIM_SIZES,
+)
+from pdf_generator import generate_cover_pdf, get_ornament_options
+from fonts import get_all_font_choices, get_font_family_info, get_local_font_families, DEFAULT_FONTS, FONTS_DIR
+from shopify_client import ShopifyClient
+
+app = Flask(__name__)
+
+COVERS_DIR = os.path.dirname(os.path.abspath(__file__))
+UPLOADS_DIR = os.path.join(COVERS_DIR, "uploads")
+OUTPUT_DIR = os.path.join(COVERS_DIR, "output")
+CONFIG_PATH = os.path.join(COVERS_DIR, "config.json")
+PROJECTS_DIR = os.path.join(COVERS_DIR, "projects")
+PROJECT_DIR = os.path.dirname(COVERS_DIR)
+
+os.makedirs(UPLOADS_DIR, exist_ok=True)
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(PROJECTS_DIR, exist_ok=True)
+
+# Initialize Shopify client (auto-loads from .env)
+shopify = ShopifyClient()
+
+
+def load_config():
+    if os.path.isfile(CONFIG_PATH):
+        with open(CONFIG_PATH) as f:
+            return json.load(f)
+    return {}
+
+
+def save_config(data):
+    with open(CONFIG_PATH, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+# ─── Routes ─────────────────────────────────────────────────────────────────
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/font-faces.css")
+def api_font_faces_css():
+    """Dynamically generate @font-face CSS for all local fonts."""
+    from fonts import get_local_font_info
+    families = get_local_font_info()
+    rules = []
+    for fam in families:
+        rules.extend(fam["css_rules"])
+    css = "\n".join(rules)
+    return css, 200, {"Content-Type": "text/css"}
+
+
+@app.route("/api/trim-sizes")
+def api_trim_sizes():
+    return jsonify(get_trim_size_options())
+
+
+@app.route("/api/paper-types")
+def api_paper_types():
+    return jsonify(get_paper_type_options())
+
+
+@app.route("/api/fonts")
+def api_fonts():
+    from fonts import get_local_font_info
+    local_info = get_local_font_info()
+    # Build id → css_family map so the frontend knows the correct font-family name
+    css_map = {f["id"]: f["css_family"] for f in local_info}
+    # Build id → available styles map
+    styles_map = {f["id"]: {
+        "weights": f["available_weights"],
+        "italic": f["has_italic"],
+        "boldItalic": f.get("has_bold_italic", False),
+    } for f in local_info}
+    return jsonify({
+        "fonts": get_all_font_choices(),
+        "defaults": DEFAULT_FONTS,
+        "css_map": css_map,
+        "styles_map": styles_map,
+    })
+
+
+@app.route("/api/upload-font", methods=["POST"])
+def api_upload_font():
+    """Upload one or more TTF/OTF font files to the fonts directory."""
+    if "files" not in request.files and "file" not in request.files:
+        return jsonify({"error": "No files provided"}), 400
+
+    files = request.files.getlist("files") or [request.files["file"]]
+    os.makedirs(FONTS_DIR, exist_ok=True)
+
+    saved = []
+    for f in files:
+        if not f.filename:
+            continue
+        ext = os.path.splitext(f.filename)[1].lower()
+        if ext not in (".ttf", ".otf"):
+            continue
+        # Save with original filename (font naming convention matters)
+        save_path = os.path.join(FONTS_DIR, f.filename)
+        f.save(save_path)
+        saved.append(f.filename)
+
+    if not saved:
+        return jsonify({"error": "No valid .ttf/.otf files found"}), 400
+
+    # Re-scan fonts directory and return updated info
+    families = get_local_font_families()
+    # Find which families were affected by the upload
+    new_families = []
+    for fname in saved:
+        base = os.path.splitext(fname)[0]
+        from fonts import _SUFFIXES
+        for suffix in _SUFFIXES:
+            if base.endswith(suffix):
+                base = base[:-len(suffix)]
+                break
+        if base not in [f["id"] for f in new_families]:
+            new_families.append(get_font_family_info(base))
+
+    return jsonify({
+        "saved": saved,
+        "new_families": new_families,
+        "all_fonts": get_all_font_choices(),
+    })
+
+
+@app.route("/api/delete-font", methods=["POST"])
+def api_delete_font():
+    """Delete all files for a font family from the fonts directory."""
+    data = request.get_json()
+    family_id = data.get("family_id", "")
+    if not family_id:
+        return jsonify({"error": "No family_id provided"}), 400
+
+    # Prevent deleting built-in favorites
+    builtins = set(list(DEFAULT_FONTS.values()))
+    if family_id in builtins:
+        return jsonify({"error": "Cannot delete built-in font"}), 400
+
+    deleted = []
+    if os.path.isdir(FONTS_DIR):
+        for fname in os.listdir(FONTS_DIR):
+            if fname.startswith(family_id) and fname.lower().endswith((".ttf", ".otf")):
+                os.remove(os.path.join(FONTS_DIR, fname))
+                deleted.append(fname)
+
+    return jsonify({
+        "deleted": deleted,
+        "all_fonts": get_all_font_choices(),
+    })
+
+
+@app.route("/api/calculate", methods=["POST"])
+def api_calculate():
+    data = request.get_json()
+    trim_name = data.get("trim_size", "US Trade (6×9)")
+    page_count = int(data.get("page_count", 200))
+    paper_type = data.get("paper_type", "bw_standard")
+    binding = data.get("binding", "paperback")
+
+    # Validate trim name - handle both × and x
+    if trim_name not in LULU_TRIM_SIZES:
+        for key in LULU_TRIM_SIZES:
+            if trim_name.replace("×", "x") == key.replace("×", "x"):
+                trim_name = key
+                break
+
+    spine_override = data.get("spine_override")
+    if spine_override is not None:
+        spine_override = float(spine_override)
+    spread = calculate_spread(trim_name, page_count, paper_type, binding,
+                              spine_override=spine_override)
+    return jsonify(spread)
+
+
+@app.route("/api/upload-template", methods=["POST"])
+def api_upload_template():
+    """Parse a Lulu cover template PDF and return extracted specs."""
+    if "file" not in request.files:
+        return jsonify({"error": "No file provided"}), 400
+    f = request.files["file"]
+    if not f.filename:
+        return jsonify({"error": "No file selected"}), 400
+
+    # Save to uploads dir
+    save_path = os.path.join(UPLOADS_DIR, f"template_{uuid.uuid4().hex[:8]}.pdf")
+    f.save(save_path)
+
+    try:
+        from template_parser import parse_lulu_template
+        result = parse_lulu_template(save_path)
+    except Exception as e:
+        return jsonify({"error": f"Failed to parse template: {e}"}), 400
+    finally:
+        # Clean up — we don't need to keep the template file
+        try:
+            os.unlink(save_path)
+        except OSError:
+            pass
+
+    if not result:
+        return jsonify({"error": "Could not extract specs from template PDF. "
+                        "Make sure this is a Lulu cover template."}), 400
+
+    return jsonify(result)
+
+
+@app.route("/api/upload-image", methods=["POST"])
+def api_upload_image():
+    if "file" not in request.files:
+        return jsonify({"error": "No file provided"}), 400
+    f = request.files["file"]
+    if not f.filename:
+        return jsonify({"error": "No file selected"}), 400
+
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".tiff", ".tif", ".pdf"):
+        return jsonify({"error": f"Unsupported file type: {ext}"}), 400
+
+    filename = f"{uuid.uuid4().hex[:8]}_{f.filename}"
+    save_path = os.path.join(UPLOADS_DIR, filename)
+    f.save(save_path)
+
+    # Check image PPI
+    dpi_info = None
+    ppi_warning = None
+    try:
+        from PIL import Image as PILImage
+        img = PILImage.open(save_path)
+        dpi_val = img.info.get('dpi', (72, 72))
+        width_px, height_px = img.size
+        dpi_info = {"x": round(dpi_val[0]), "y": round(dpi_val[1]),
+                    "width_px": width_px, "height_px": height_px}
+        if dpi_val[0] < 300 or dpi_val[1] < 300:
+            ppi_warning = f"Image is {round(dpi_val[0])} PPI. 300+ PPI recommended for print."
+    except Exception:
+        pass
+
+    result = {
+        "filename": filename,
+        "path": save_path,
+        "url": f"/uploads/{filename}",
+    }
+    if dpi_info:
+        result["dpi"] = dpi_info
+    if ppi_warning:
+        result["ppi_warning"] = ppi_warning
+
+    return jsonify(result)
+
+
+@app.route("/api/upload-cropped", methods=["POST"])
+def api_upload_cropped():
+    """Receive a cropped image blob from the image cropper."""
+    if "file" not in request.files:
+        return jsonify({"error": "No file provided"}), 400
+    f = request.files["file"]
+    filename = f"crop_{uuid.uuid4().hex[:8]}.jpg"
+    save_path = os.path.join(UPLOADS_DIR, filename)
+    f.save(save_path)
+
+    return jsonify({
+        "filename": filename,
+        "path": save_path,
+        "url": f"/uploads/{filename}",
+    })
+
+
+@app.route("/uploads/<filename>")
+def serve_upload(filename):
+    return send_file(os.path.join(UPLOADS_DIR, filename))
+
+
+@app.route("/fonts/<filename>")
+def serve_font(filename):
+    fonts_dir = os.path.join(PROJECT_DIR, "fonts")
+    return send_file(os.path.join(fonts_dir, filename))
+
+
+@app.route("/api/generate-pdf", methods=["POST"])
+def api_generate_pdf():
+    data = request.get_json()
+
+    # Calculate spread geometry
+    trim_name = data.get("trim_size", "US Trade (6×9)")
+    if trim_name not in LULU_TRIM_SIZES:
+        for key in LULU_TRIM_SIZES:
+            if trim_name.replace("×", "x") == key.replace("×", "x"):
+                trim_name = key
+                break
+
+    page_count = int(data.get("page_count", 200))
+    paper_type = data.get("paper_type", "bw_standard")
+    binding = data.get("binding", "paperback")
+    spine_override = data.get("spine_override")
+    if spine_override is not None:
+        spine_override = float(spine_override)
+
+    spread = calculate_spread(trim_name, page_count, paper_type, binding,
+                              spine_override=spine_override)
+
+    # Content for the cover
+    content = {
+        # Front cover
+        "hebrew_title": data.get("hebrew_title", ""),
+        "hebrew_title_size": int(data.get("hebrew_title_size", 54)),
+        "hebrew_font": data.get("hebrew_font", "FrankRuhlLibre"),
+        "title": data.get("title", ""),
+        "title_font": data.get("title_font", "EBGaramond"),
+        "title_size": int(data.get("title_size", 42)),
+        "subtitle": data.get("subtitle", ""),
+        "subtitle_font": data.get("subtitle_font", "EBGaramond"),
+        "subtitle_size": int(data.get("subtitle_size", 16)),
+        "author": data.get("author", ""),
+        "author_font": data.get("author_font", "EBGaramond"),
+        "author_size": int(data.get("author_size", 14)),
+        # Spine
+        "spine_text": data.get("spine_text", ""),
+        "spine_hebrew": data.get("spine_hebrew", ""),
+        "spine_font": data.get("spine_font", "EBGaramond"),
+        "spine_hebrew_font": data.get("spine_hebrew_font", "FrankRuhlLibre"),
+        "spine_size": int(data.get("spine_size", 9)),
+        "spine_hebrew_size": int(data.get("spine_hebrew_size", 9)),
+        "spine_weight": int(data.get("spine_weight", 400)),
+        "spine_italic": data.get("spine_italic", False),
+        "spine_hebrew_weight": int(data.get("spine_hebrew_weight", 700)),
+        "spine_hebrew_italic": data.get("spine_hebrew_italic", False),
+        "spine_opacity": min(1.0, float(data.get("spine_opacity", 1.0) or 1.0)),
+        "spine_hebrew_opacity": min(1.0, float(data.get("spine_hebrew_opacity", 1.0) or 1.0)),
+        "spine_hebrew_color": data.get("spine_hebrew_color"),
+        "spine_offset_x": int(data.get("spine_offset_x", 0) or 0),
+        "spine_offset_y": int(data.get("spine_offset_y", 0) or 0),
+        "spine_eng_offset_x": int(data.get("spine_eng_offset_x", 0) or 0),
+        "spine_eng_offset_y": int(data.get("spine_eng_offset_y", 0) or 0),
+        "spine_heb_offset_x": int(data.get("spine_heb_offset_x", 0) or 0),
+        "spine_heb_offset_y": int(data.get("spine_heb_offset_y", 0) or 0),
+        "spine_separator": data.get("spine_separator", "bullet"),
+        "spine_separator_gap": int(data.get("spine_separator_gap", 10)),
+        "spine_separator_size": int(data.get("spine_separator_size", 9) or 9),
+        # Back cover
+        "back_title": data.get("back_title", ""),
+        "back_title_font": data.get("back_title_font", "EBGaramond"),
+        "back_title_size": int(data.get("back_title_size", 18)),
+        "back_text": data.get("back_text", ""),
+        "back_text_font": data.get("back_text_font", "EBGaramond"),
+        "back_text_size": int(data.get("back_text_size", 10)),
+        "back_hebrew": data.get("back_hebrew", ""),
+        "back_hebrew_font": data.get("back_hebrew_font", "FrankRuhlLibre"),
+        "back_hebrew_size": int(data.get("back_hebrew_size", 13)),
+        "isbn": data.get("isbn", ""),
+        "ornament": data.get("ornament", "diamond-rule"),
+        "show_barcode_area": data.get("show_barcode_area", False),
+        # Letter spacing
+        "hebrew_title_letterspacing": float(data.get("hebrew_title_letterspacing", 0)),
+        "title_letterspacing": float(data.get("title_letterspacing", 0)),
+        "subtitle_letterspacing": float(data.get("subtitle_letterspacing", 0)),
+        "author_letterspacing": float(data.get("author_letterspacing", 3)),
+        "back_title_letterspacing": float(data.get("back_title_letterspacing", 0)),
+        "back_text_letterspacing": float(data.get("back_text_letterspacing", 0)),
+        "back_hebrew_letterspacing": float(data.get("back_hebrew_letterspacing", 0)),
+        # Line height
+        "hebrew_title_lineheight": float(data.get("hebrew_title_lineheight", 1.3)),
+        "title_lineheight": float(data.get("title_lineheight", 1.2)),
+        "subtitle_lineheight": float(data.get("subtitle_lineheight", 1.5)),
+        "author_lineheight": float(data.get("author_lineheight", 1.3)),
+        "back_title_lineheight": float(data.get("back_title_lineheight", 1.3)),
+        "back_text_lineheight": float(data.get("back_text_lineheight", 1.65)),
+        "back_hebrew_lineheight": float(data.get("back_hebrew_lineheight", 1.8)),
+        # Colors
+        "bg_color": data.get("bg_color", "#0e1526"),
+        "text_color": data.get("text_color", "#d4af37"),
+        "accent_color": data.get("accent_color", "#d4af37"),
+        "spine_color": data.get("spine_color", "#0a0f1a"),
+        "spine_text_color": data.get("spine_text_color", "#d4af37"),
+        # Per-field colors
+        "hebrew_title_color": data.get("hebrew_title_color"),
+        "title_color": data.get("title_color"),
+        "subtitle_color": data.get("subtitle_color"),
+        "author_color": data.get("author_color"),
+        "back_title_color": data.get("back_title_color"),
+        "back_text_color": data.get("back_text_color"),
+        "back_hebrew_color": data.get("back_hebrew_color"),
+        # Spine band
+        "spine_band_enabled": data.get("spine_band_enabled", False),
+        "spine_band_left": float(data.get("spine_band_left", 0.5)),
+        "spine_band_right": float(data.get("spine_band_right", 0.5)),
+        "spine_band_gradient": data.get("spine_band_gradient", True),
+    }
+
+
+    # Resolve image paths
+    def resolve_image(key):
+        name = data.get(key)
+        if name:
+            path = os.path.join(UPLOADS_DIR, name)
+            if os.path.isfile(path):
+                return path
+        return None
+
+    cover_image = resolve_image("cover_image")
+    back_image = resolve_image("back_image")
+    spine_image = resolve_image("spine_image")
+    wrap_image = resolve_image("wrap_image")
+    wrap_no_spine_image = resolve_image("wrap_no_spine_image")
+
+    # Generate PDF
+    output_name = f"cover_{uuid.uuid4().hex[:8]}.pdf"
+    output_path = os.path.join(OUTPUT_DIR, output_name)
+
+    # Image adjustments
+    front_adj = data.get("front_image_adj", {})
+    back_adj = data.get("back_image_adj", {})
+    spine_adj = data.get("spine_image_adj", {})
+    wrap_adj = data.get("wrap_image_adj", {})
+    wrap_no_spine_adj = data.get("wrap_no_spine_image_adj", {})
+
+    # Fade overlays
+    fades = data.get("fades", [])
+
+    # Text position overrides from canvas drag/resize
+    element_positions = data.get("element_positions") or {}
+
+    generate_cover_pdf(
+        spread, content, output_path,
+        cover_image_path=cover_image,
+        back_image_path=back_image,
+        spine_image_path=spine_image,
+        wrap_image_path=wrap_image,
+        wrap_no_spine_image_path=wrap_no_spine_image,
+        front_image_adj=front_adj,
+        back_image_adj=back_adj,
+        spine_image_adj=spine_adj,
+        wrap_image_adj=wrap_adj,
+        wrap_no_spine_image_adj=wrap_no_spine_adj,
+        fades=fades,
+        element_positions=element_positions,
+    )
+
+    return jsonify({
+        "filename": output_name,
+        "url": f"/output/{output_name}",
+        "spread": spread,
+    })
+
+
+@app.route("/output/<filename>")
+def serve_output(filename):
+    return send_file(os.path.join(OUTPUT_DIR, filename))
+
+
+@app.route("/api/save-config", methods=["POST"])
+def api_save_config():
+    data = request.get_json()
+    save_config(data)
+    return jsonify({"status": "saved"})
+
+
+@app.route("/api/load-config")
+def api_load_config():
+    return jsonify(load_config())
+
+
+# ─── Project Save/Load Routes ─────────────────────────────────────────────
+
+@app.route("/api/projects")
+def api_list_projects():
+    """List all saved projects."""
+    projects = []
+    for fname in sorted(os.listdir(PROJECTS_DIR)):
+        if not fname.endswith(".json"):
+            continue
+        path = os.path.join(PROJECTS_DIR, fname)
+        name = os.path.splitext(fname)[0]
+        mtime = os.path.getmtime(path)
+        projects.append({"name": name, "filename": fname, "mtime": mtime})
+    # Most recently modified first
+    projects.sort(key=lambda p: p["mtime"], reverse=True)
+    return jsonify(projects)
+
+
+@app.route("/api/projects/save", methods=["POST"])
+def api_save_project():
+    """Save config under a project name."""
+    data = request.get_json()
+    name = data.get("project_name", "").strip()
+    if not name:
+        return jsonify({"error": "Project name is required"}), 400
+    # Sanitize filename
+    safe_name = "".join(c for c in name if c.isalnum() or c in " _-").strip()
+    if not safe_name:
+        return jsonify({"error": "Invalid project name"}), 400
+    config = data.get("config", {})
+    config["_project_name"] = name
+    path = os.path.join(PROJECTS_DIR, f"{safe_name}.json")
+    with open(path, "w") as f:
+        json.dump(config, f, indent=2)
+    # Also save as current config
+    save_config(config)
+    return jsonify({"status": "saved", "name": name, "filename": f"{safe_name}.json"})
+
+
+@app.route("/api/projects/load", methods=["POST"])
+def api_load_project():
+    """Load a saved project by name."""
+    data = request.get_json()
+    name = data.get("name", "").strip()
+    safe_name = "".join(c for c in name if c.isalnum() or c in " _-").strip()
+    path = os.path.join(PROJECTS_DIR, f"{safe_name}.json")
+    if not os.path.isfile(path):
+        return jsonify({"error": "Project not found"}), 404
+    with open(path) as f:
+        config = json.load(f)
+    # Also set as current config
+    save_config(config)
+    return jsonify(config)
+
+
+@app.route("/api/projects/delete", methods=["POST"])
+def api_delete_project():
+    """Delete a saved project."""
+    data = request.get_json()
+    name = data.get("name", "").strip()
+    safe_name = "".join(c for c in name if c.isalnum() or c in " _-").strip()
+    path = os.path.join(PROJECTS_DIR, f"{safe_name}.json")
+    if os.path.isfile(path):
+        os.remove(path)
+    return jsonify({"status": "deleted"})
+
+
+# ─── Shopify Routes ─────────────────────────────────────────────────────────
+
+@app.route("/api/shopify/status")
+def api_shopify_status():
+    return jsonify({"configured": shopify.configured})
+
+
+@app.route("/api/shopify/configure", methods=["POST"])
+def api_shopify_configure():
+    global shopify
+    data = request.get_json()
+    store_domain = data.get("store_domain", "") or data.get("store_url", "")
+    storefront_token = data.get("storefront_token", "") or data.get("access_token", "")
+    shopify = ShopifyClient(store_domain, storefront_token)
+
+    config = load_config()
+    config["shopify_store_domain"] = store_domain
+    config["shopify_storefront_token"] = storefront_token
+    save_config(config)
+
+    return jsonify({"configured": shopify.configured})
+
+
+@app.route("/api/shopify/search")
+def api_shopify_search():
+    query = request.args.get("q", "")
+    if not query:
+        return jsonify([])
+    result = shopify.search_products(query)
+    if isinstance(result, dict) and "error" in result:
+        return jsonify(result), 400
+    return jsonify(result)
+
+
+@app.route("/api/shopify/product/images", methods=["POST"])
+def api_shopify_product_images():
+    data = request.get_json()
+    product_id = data.get("id", "")
+    result = shopify.get_product_images(product_id)
+    if isinstance(result, dict) and "error" in result:
+        return jsonify(result), 400
+    return jsonify(result)
+
+
+@app.route("/api/shopify/download-image", methods=["POST"])
+def api_shopify_download_image():
+    data = request.get_json()
+    image_url = data.get("url", "")
+    if not image_url:
+        return jsonify({"error": "No URL provided"}), 400
+
+    result = shopify.download_image(image_url, UPLOADS_DIR)
+    if isinstance(result, dict) and "error" in result:
+        return jsonify(result), 400
+
+    filename = os.path.basename(result)
+    return jsonify({
+        "filename": filename,
+        "path": result,
+        "url": f"/uploads/{filename}",
+    })
+
+
+# ─── Utility Routes ─────────────────────────────────────────────────────────
+
+@app.route("/api/open-iterm", methods=["POST"])
+def api_open_iterm():
+    """Open iTerm2 to the project directory."""
+    try:
+        # Use AppleScript to open iTerm2 to the project dir
+        script = f'''
+        tell application "iTerm"
+            activate
+            create window with default profile
+            tell current session of current window
+                write text "cd {PROJECT_DIR}"
+            end tell
+        end tell
+        '''
+        subprocess.run(["osascript", "-e", script], timeout=5)
+        return jsonify({"status": "opened"})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/open-pdf", methods=["POST"])
+def api_open_pdf():
+    """Open a generated PDF in Preview."""
+    data = request.get_json()
+    filename = data.get("filename", "")
+    path = os.path.join(OUTPUT_DIR, filename)
+    if os.path.isfile(path):
+        subprocess.Popen(["open", path])
+        return jsonify({"status": "opened"})
+    return jsonify({"error": "File not found"}), 404
+
+
+# ─── Main ───────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    # Shopify auto-connects from .env via ShopifyClient __init__
+    print(f"  Shopify: {'connected' if shopify.configured else 'not configured (add .env)'}")
+
+    print("╔══════════════════════════════════════════╗")
+    print("║   Lulu Book Cover Maker                  ║")
+    print("║   http://localhost:5050                   ║")
+    print("╚══════════════════════════════════════════╝")
+    app.run(debug=True, port=5050)
