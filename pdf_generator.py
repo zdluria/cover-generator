@@ -121,6 +121,23 @@ def _resolve_font(font_name, fallback="Helvetica", bold=False, italic=False):
     return fallback
 
 
+def _vcenter_baseline(font_name, font_size):
+    """Baseline Y to visually center a line of `font_name` at y=0.
+
+    Why: after c.rotate(90) the local-y offset becomes a world-x shift on the
+    spine, so a wrong vertical-center term pushes spine text off the spine
+    centerline. The common `-size/3` heuristic assumes (ascent+|descent|)/2 ≈
+    size/3, which breaks for script/display fonts whose ascent is taller.
+    """
+    try:
+        face = pdfmetrics.getFont(font_name).face
+        ascent = face.ascent * font_size / 1000.0
+        descent = face.descent * font_size / 1000.0  # usually negative
+        return -(ascent + descent) / 2.0
+    except Exception:
+        return -font_size / 3.0
+
+
 def _draw_centered_text(c, text, center_x, y, font_name, font_size,
                         color=black, rtl=False, letter_spacing=0):
     """Draw a single line centered. letter_spacing in pt adds space between chars."""
@@ -1047,30 +1064,30 @@ def generate_cover_pdf(spread_data, content, output_path,
             # Draw English (with per-language offset)
             c.setFillColor(Color(spine_eng_color.red, spine_eng_color.green, spine_eng_color.blue, spine_eng_opacity))
             c.setFont(spine_font, spine_eng_size)
-            c.drawString(start_x + eng_off_x, -spine_eng_size / 3 - eng_off_y, spine_text)
+            c.drawString(start_x + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size) - eng_off_y, spine_text)
 
             # Separator (own size)
             if sep_char:
                 c.setFont(spine_font, sep_size)
-                c.drawString(start_x + eng_tw + gap_pt, -sep_size / 3, sep_char)
+                c.drawString(start_x + eng_tw + gap_pt, _vcenter_baseline(spine_font, sep_size), sep_char)
 
             # Draw Hebrew (with per-language offset)
             c.setFillColor(Color(spine_heb_color.red, spine_heb_color.green, spine_heb_color.blue, spine_heb_opacity))
             c.setFont(spine_hebrew_font, spine_heb_size)
-            c.drawString(start_x + eng_tw + sep_tw + heb_off_x, -spine_heb_size / 3 - heb_off_y, hebrew_display)
+            c.drawString(start_x + eng_tw + sep_tw + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size) - heb_off_y, hebrew_display)
 
         elif spine_text:
             c.setFillColor(Color(spine_eng_color.red, spine_eng_color.green, spine_eng_color.blue, spine_eng_opacity))
             c.setFont(spine_font, spine_eng_size)
             tw = pdfmetrics.stringWidth(spine_text, spine_font, spine_eng_size)
-            c.drawString(-tw / 2 + eng_off_x, -spine_eng_size / 3 - eng_off_y, spine_text)
+            c.drawString(-tw / 2 + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size) - eng_off_y, spine_text)
 
         elif spine_hebrew:
             hebrew_display = _bidi(spine_hebrew)
             c.setFillColor(Color(spine_heb_color.red, spine_heb_color.green, spine_heb_color.blue, spine_heb_opacity))
             c.setFont(spine_hebrew_font, spine_heb_size)
             tw = pdfmetrics.stringWidth(hebrew_display, spine_hebrew_font, spine_heb_size)
-            c.drawString(-tw / 2 + heb_off_x, -spine_heb_size / 3 - heb_off_y, hebrew_display)
+            c.drawString(-tw / 2 + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size) - heb_off_y, hebrew_display)
 
         c.restoreState()
 

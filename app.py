@@ -13,7 +13,7 @@ import uuid
 from dotenv import load_dotenv
 load_dotenv()
 
-from flask import Flask, render_template, request, jsonify, send_file
+from flask import Flask, render_template, request, jsonify, send_file, send_from_directory, abort
 
 from cover_config import (
     calculate_spread, get_trim_size_options, get_paper_type_options,
@@ -175,10 +175,10 @@ def api_delete_font():
 @app.route("/api/calculate", methods=["POST"])
 def api_calculate():
     data = request.get_json()
-    trim_name = data.get("trim_size", "US Trade (6×9)")
-    page_count = int(data.get("page_count", 200))
-    paper_type = data.get("paper_type", "bw_standard")
-    binding = data.get("binding", "paperback")
+    trim_name = data.get("trim_size") or "US Trade (6×9)"
+    page_count = int(data.get("page_count") or 200)
+    paper_type = data.get("paper_type") or "bw_standard"
+    binding = data.get("binding") or "paperback"
 
     # Validate trim name - handle both × and x
     if trim_name not in LULU_TRIM_SIZES:
@@ -212,6 +212,8 @@ def api_upload_template():
         from template_parser import parse_lulu_template
         result = parse_lulu_template(save_path)
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         return jsonify({"error": f"Failed to parse template: {e}"}), 400
     finally:
         # Clean up — we don't need to keep the template file
@@ -221,6 +223,7 @@ def api_upload_template():
             pass
 
     if not result:
+        print(f"[upload-template] parse_lulu_template returned empty result for {f.filename}")
         return jsonify({"error": "Could not extract specs from template PDF. "
                         "Make sure this is a Lulu cover template."}), 400
 
@@ -290,7 +293,9 @@ def api_upload_cropped():
 
 @app.route("/uploads/<filename>")
 def serve_upload(filename):
-    return send_file(os.path.join(UPLOADS_DIR, filename))
+    if not os.path.exists(os.path.join(UPLOADS_DIR, filename)):
+        abort(404)
+    return send_from_directory(UPLOADS_DIR, filename)
 
 
 @app.route("/fonts/<filename>")
