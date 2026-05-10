@@ -46,6 +46,7 @@ const IMAGE_DEFAULTS = {
     saturate: 100,      // 0-200, default 100
     blackPoint: 0,      // 0-100, maps to a levels adjustment
     shadows: 0,         // -100 to 100
+    extendEdges: false, // if true: stretch the image's edge pixels to fill the full spread width/height outside the element bounds (wrap-extend effect)
 };
 
 const SHAPE_DEFAULTS = {

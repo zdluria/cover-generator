@@ -121,13 +121,20 @@ def _resolve_font(font_name, fallback="Helvetica", bold=False, italic=False):
     return fallback
 
 
-def _vcenter_baseline(font_name, font_size):
-    """Baseline Y to visually center a line of `font_name` at y=0.
+def _vcenter_baseline(font_name, font_size, text=None):
+    """Baseline Y so the font's em-box is centered at y=0.
 
-    Why: after c.rotate(90) the local-y offset becomes a world-x shift on the
-    spine, so a wrong vertical-center term pushes spine text off the spine
-    centerline. The common `-size/3` heuristic assumes (ascent+|descent|)/2 ≈
-    size/3, which breaks for script/display fonts whose ascent is taller.
+    Matches the canvas's textBaseline='middle' rendering exactly so the PDF
+    output is visually identical to the on-screen preview. The em-box center
+    is the typographic standard for cross-script alignment — Hebrew and
+    English fonts share an em-box midpoint, so when both are rendered with
+    em-box-centered baselines they line up consistently. Outliers (Latin
+    descenders, Hebrew lamed ascender) extend beyond the centerline as the
+    font designer intended; the per-language Y-offset sliders are available
+    for fine-tuning when a specific font pair needs an adjustment.
+
+    `text` is accepted for signature compatibility but ignored — em-box
+    centering is text-independent by design.
     """
     try:
         face = pdfmetrics.getFont(font_name).face
@@ -661,6 +668,217 @@ def _apply_image_adjustments(image_path, adjustments, target_w_pt=None, target_h
         return image_path
 
 
+def _draw_freeform_element(c, el, spread_data):
+    """Render a single freeform image/text/shape element onto the PDF canvas.
+
+    Element coordinates are in inches with Y=0 at the top (canvas convention);
+    PDF uses points with Y=0 at the bottom. We convert and apply rotation
+    around the element center.
+    """
+    sw_pt = spread_data["spread_width"] * inch
+    sh_pt = spread_data["spread_height"] * inch
+    x_pt = (el.get("x") or 0) * inch
+    y_top_pt = (el.get("y") or 0) * inch
+    w_pt = (el.get("width") or 0) * inch
+    h_pt = (el.get("height") or 0) * inch
+    if w_pt <= 0 or h_pt <= 0:
+        return
+    # Convert top-down y to PDF bottom-up y of the lower-left corner
+    y_pt = sh_pt - y_top_pt - h_pt
+    opacity = el.get("opacity", 1)
+    rotation = el.get("rotation") or 0
+
+    c.saveState()
+    if opacity is not None and opacity < 1:
+        c.setFillAlpha(opacity)
+        c.setStrokeAlpha(opacity)
+    if rotation:
+        cx = x_pt + w_pt / 2
+        cy = y_pt + h_pt / 2
+        c.translate(cx, cy)
+        c.rotate(-rotation)  # canvas rotation is CW with Y-down; PDF is CCW with Y-up → flip sign
+        c.translate(-cx, -cy)
+
+    etype = el.get("type")
+    if etype == "image":
+        _draw_freeform_image(c, el, x_pt, y_pt, w_pt, h_pt, sw_pt, sh_pt)
+    elif etype == "shape":
+        _draw_freeform_shape(c, el, x_pt, y_pt, w_pt, h_pt)
+    elif etype == "text":
+        _draw_freeform_text(c, el, x_pt, y_pt, w_pt, h_pt)
+
+    c.restoreState()
+
+
+def _draw_freeform_image(c, el, x_pt, y_pt, w_pt, h_pt, sw_pt, sh_pt):
+    path = el.get("_path")
+    if not path:
+        return
+    from reportlab.lib.utils import ImageReader
+
+    # Reuse the slot-image adjustment pipeline (skip pan/zoom — freeform has none)
+    adj = {
+        "brightness": el.get("brightness", 100),
+        "contrast":   el.get("contrast", 100),
+        "saturate":   el.get("saturate", 100),
+        "blackPoint": el.get("blackPoint", 0),
+        "shadows":    el.get("shadows", 0),
+    }
+    adjusted_path = _apply_image_adjustments(path, adj, w_pt, h_pt)
+
+    # Edge-extend wrap effect: stretch a 1-pixel edge slice into the area outside the
+    # element bounds so the spine/back/bleed get filled by the image's edge colors
+    # without distorting the cover content. Element bounds (x_pt, y_pt, w_pt, h_pt)
+    # are typically the front cover; spreads outside go to spread edges.
+    if el.get("extendEdges"):
+        try:
+            from PIL import Image as PILImage
+            img = PILImage.open(adjusted_path)
+            iw, ih = img.size
+            tmp_files = []
+
+            def _strip(box, dest):
+                """Crop `box` from img, save as temp jpg, drawImage stretched to `dest` (x,y,w,h)."""
+                strip = img.crop(box)
+                fd, tp = tempfile.mkstemp(suffix='.png')
+                os.close(fd)
+                strip.save(tp, 'PNG')
+                tmp_files.append(tp)
+                dx, dy, dw, dh = dest
+                if dw > 0 and dh > 0:
+                    c.drawImage(ImageReader(tp), dx, dy, dw, dh, mask='auto')
+
+            # In PDF coords, element bounds are (x_pt, y_pt) lower-left.
+            # left of element (in canvas-top-down terms) = same in PDF → x < x_pt
+            left_w  = x_pt
+            right_w = sw_pt - (x_pt + w_pt)
+            # In canvas top-down, "top" is small y; in PDF bottom-up, that's HIGH y.
+            top_h    = sh_pt - (y_pt + h_pt)   # area above the element in PDF (canvas top side)
+            bottom_h = y_pt                    # area below the element in PDF (canvas bottom side)
+
+            # Edge strips
+            if left_w > 0:    _strip((0,        0,  1,  ih), (0,             y_pt,    left_w,  h_pt))         # left
+            if right_w > 0:   _strip((iw - 1,   0,  iw, ih), (x_pt + w_pt,   y_pt,    right_w, h_pt))         # right
+            if top_h > 0:     _strip((0,        0,  iw, 1),  (x_pt,          y_pt + h_pt, w_pt, top_h))       # top (canvas-top edge of img → high PDF y)
+            if bottom_h > 0:  _strip((0, ih - 1,    iw, ih), (x_pt,          0,       w_pt,    bottom_h))     # bottom
+            # Corners (1px → stretched block)
+            if left_w > 0 and top_h > 0:        _strip((0,      0,      1,  1),  (0,           y_pt + h_pt, left_w,  top_h))
+            if right_w > 0 and top_h > 0:       _strip((iw - 1, 0,      iw, 1),  (x_pt + w_pt, y_pt + h_pt, right_w, top_h))
+            if left_w > 0 and bottom_h > 0:     _strip((0,      ih - 1, 1,  ih), (0,           0,           left_w,  bottom_h))
+            if right_w > 0 and bottom_h > 0:    _strip((iw - 1, ih - 1, iw, ih), (x_pt + w_pt, 0,           right_w, bottom_h))
+
+            # Clean up temp strips at end of frame; reportlab streams them to the PDF synchronously
+            for tp in tmp_files:
+                try: os.unlink(tp)
+                except OSError: pass
+        except Exception:
+            pass
+
+    # Draw the main image with fit mode
+    fit = el.get("fit", "cover")
+    try:
+        ir = ImageReader(adjusted_path)
+        iw, ih = ir.getSize()
+    except Exception:
+        return
+
+    if fit == "fill":
+        c.drawImage(ir, x_pt, y_pt, w_pt, h_pt, mask='auto')
+    elif fit == "contain":
+        scale = min(w_pt / iw, h_pt / ih)
+        dw = iw * scale; dh = ih * scale
+        c.drawImage(ir, x_pt + (w_pt - dw) / 2, y_pt + (h_pt - dh) / 2, dw, dh, mask='auto')
+    else:  # cover — clip to bounds, draw scaled-up image centered
+        c.saveState()
+        p = c.beginPath()
+        p.moveTo(x_pt, y_pt); p.lineTo(x_pt + w_pt, y_pt)
+        p.lineTo(x_pt + w_pt, y_pt + h_pt); p.lineTo(x_pt, y_pt + h_pt); p.close()
+        c.clipPath(p, stroke=0, fill=0)
+        scale = max(w_pt / iw, h_pt / ih)
+        dw = iw * scale; dh = ih * scale
+        c.drawImage(ir, x_pt + (w_pt - dw) / 2, y_pt + (h_pt - dh) / 2, dw, dh, mask='auto')
+        c.restoreState()
+
+
+def _draw_freeform_shape(c, el, x_pt, y_pt, w_pt, h_pt):
+    fill_hex = el.get("fillColor") or "transparent"
+    stroke_hex = el.get("strokeColor") or "transparent"
+    stroke_w = float(el.get("strokeWidth") or 0)
+    radius = float(el.get("cornerRadius") or 0)
+
+    has_fill = fill_hex and fill_hex.lower() != "transparent"
+    has_stroke = stroke_hex and stroke_hex.lower() != "transparent" and stroke_w > 0
+
+    if has_fill:
+        c.setFillColor(_parse_color(fill_hex))
+    if has_stroke:
+        c.setStrokeColor(_parse_color(stroke_hex))
+        c.setLineWidth(stroke_w)
+    if not has_fill and not has_stroke:
+        return
+
+    if el.get("shapeType") == "ellipse":
+        cx = x_pt + w_pt / 2
+        cy = y_pt + h_pt / 2
+        c.ellipse(cx - w_pt / 2, cy - h_pt / 2, cx + w_pt / 2, cy + h_pt / 2,
+                  stroke=int(has_stroke), fill=int(has_fill))
+    else:
+        if radius > 0:
+            c.roundRect(x_pt, y_pt, w_pt, h_pt, min(radius, w_pt / 2, h_pt / 2),
+                        stroke=int(has_stroke), fill=int(has_fill))
+        else:
+            c.rect(x_pt, y_pt, w_pt, h_pt, stroke=int(has_stroke), fill=int(has_fill))
+
+
+def _draw_freeform_text(c, el, x_pt, y_pt, w_pt, h_pt):
+    text = el.get("text") or ""
+    if not text:
+        return
+    if el.get("uppercase"):
+        text = text.upper()
+    font_size = float(el.get("fontSize") or 12)
+    weight = el.get("fontWeight") or 400
+    italic = bool(el.get("italic"))
+    family = el.get("fontFamily") or ""
+    # Strip CSS fallback list ('"X", serif' → 'X')
+    if family and ',' in family:
+        family = family.split(',')[0].strip().strip('"').strip("'")
+    font_name = _resolve_font(family or "EBGaramond", bold=int(weight) >= 600, italic=italic)
+    color_hex = el.get("color") or "#ffffff"
+    align = el.get("align") or "center"
+    rtl = bool(el.get("rtl"))
+    line_height = float(el.get("lineHeight") or 1.3)
+    letter_spacing = float(el.get("letterSpacing") or 0)
+
+    c.setFont(font_name, font_size)
+    c.setFillColor(_parse_color(color_hex))
+
+    # Text top in PDF coords = top of element bounds
+    leading = font_size * line_height
+    cur_y = (y_pt + h_pt) - font_size  # baseline of first line approx
+
+    for line in text.split('\n'):
+        display = _bidi(line) if rtl else line
+        _draw_text_line(c, display, x_pt, cur_y, w_pt, font_name, font_size, align, letter_spacing)
+        cur_y -= leading
+
+
+def _draw_text_line(c, line, x, y, w, font_name, font_size, align, letter_spacing):
+    if letter_spacing > 0 and len(line) > 1:
+        line_w = sum(pdfmetrics.stringWidth(ch, font_name, font_size) for ch in line) + letter_spacing * (len(line) - 1)
+        if   align == "center": cx = x + (w - line_w) / 2
+        elif align == "right":  cx = x + w - line_w
+        else:                   cx = x
+        for ch in line:
+            c.drawString(cx, y, ch)
+            cx += pdfmetrics.stringWidth(ch, font_name, font_size) + letter_spacing
+    else:
+        line_w = pdfmetrics.stringWidth(line, font_name, font_size)
+        if   align == "center": c.drawString(x + (w - line_w) / 2, y, line)
+        elif align == "right":  c.drawString(x + w - line_w, y, line)
+        else:                   c.drawString(x, y, line)
+
+
 def generate_cover_pdf(spread_data, content, output_path,
                        cover_image_path=None,
                        back_image_path=None, spine_image_path=None,
@@ -668,6 +886,7 @@ def generate_cover_pdf(spread_data, content, output_path,
                        front_image_adj=None, back_image_adj=None,
                        spine_image_adj=None, wrap_image_adj=None,
                        wrap_no_spine_image_adj=None, fades=None,
+                       freeform_elements=None,
                        element_positions=None):
     """Generate a print-ready cover spread PDF."""
     sw = spread_data["spread_width"] * inch
@@ -852,6 +1071,15 @@ def generate_cover_pdf(spread_data, content, output_path,
         for fade in fades:
             _draw_fade_overlay(c, fade, spread_data)
 
+    # ─── Freeform image/shape elements (below text) ──────────────
+    if freeform_elements:
+        below_text = sorted(
+            (e for e in freeform_elements if e.get("type") in ("image", "shape")),
+            key=lambda e: e.get("zIndex", 0),
+        )
+        for el in below_text:
+            _draw_freeform_element(c, el, spread_data)
+
     # ─── Resolve fonts ───────────────────────────────────────────
     title_font = _resolve_font(content.get("title_font", "EBGaramond"), bold=True)
     hebrew_font = _resolve_font(content.get("hebrew_font", "FrankRuhlLibre"), bold=True)
@@ -1026,6 +1254,12 @@ def generate_cover_pdf(spread_data, content, output_path,
         spine_text = content.get("spine_text", "")
         spine_hebrew = content.get("spine_hebrew", "")
 
+        spine_lang_mode = content.get("spine_lang_mode", "auto") or "auto"
+        if spine_lang_mode == "english_only":
+            spine_hebrew = ""
+        elif spine_lang_mode == "hebrew_only":
+            spine_text = ""
+
         c.saveState()
         c.translate(spine_center_x, spine_center_y)
         c.rotate(90)
@@ -1064,30 +1298,30 @@ def generate_cover_pdf(spread_data, content, output_path,
             # Draw English (with per-language offset)
             c.setFillColor(Color(spine_eng_color.red, spine_eng_color.green, spine_eng_color.blue, spine_eng_opacity))
             c.setFont(spine_font, spine_eng_size)
-            c.drawString(start_x + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size) - eng_off_y, spine_text)
+            c.drawString(start_x + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size, spine_text) - eng_off_y, spine_text)
 
             # Separator (own size)
             if sep_char:
                 c.setFont(spine_font, sep_size)
-                c.drawString(start_x + eng_tw + gap_pt, _vcenter_baseline(spine_font, sep_size), sep_char)
+                c.drawString(start_x + eng_tw + gap_pt, _vcenter_baseline(spine_font, sep_size, sep_char), sep_char)
 
             # Draw Hebrew (with per-language offset)
             c.setFillColor(Color(spine_heb_color.red, spine_heb_color.green, spine_heb_color.blue, spine_heb_opacity))
             c.setFont(spine_hebrew_font, spine_heb_size)
-            c.drawString(start_x + eng_tw + sep_tw + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size) - heb_off_y, hebrew_display)
+            c.drawString(start_x + eng_tw + sep_tw + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size, hebrew_display) - heb_off_y, hebrew_display)
 
         elif spine_text:
             c.setFillColor(Color(spine_eng_color.red, spine_eng_color.green, spine_eng_color.blue, spine_eng_opacity))
             c.setFont(spine_font, spine_eng_size)
             tw = pdfmetrics.stringWidth(spine_text, spine_font, spine_eng_size)
-            c.drawString(-tw / 2 + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size) - eng_off_y, spine_text)
+            c.drawString(-tw / 2 + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size, spine_text) - eng_off_y, spine_text)
 
         elif spine_hebrew:
             hebrew_display = _bidi(spine_hebrew)
             c.setFillColor(Color(spine_heb_color.red, spine_heb_color.green, spine_heb_color.blue, spine_heb_opacity))
             c.setFont(spine_hebrew_font, spine_heb_size)
             tw = pdfmetrics.stringWidth(hebrew_display, spine_hebrew_font, spine_heb_size)
-            c.drawString(-tw / 2 + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size) - heb_off_y, hebrew_display)
+            c.drawString(-tw / 2 + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size, hebrew_display) - heb_off_y, hebrew_display)
 
         c.restoreState()
 
@@ -1204,6 +1438,15 @@ def generate_cover_pdf(spread_data, content, output_path,
             label = "BARCODE / ISBN"
             tw = pdfmetrics.stringWidth(label, "Helvetica", 7)
             c.drawString(bc_x + (bc_w - tw) / 2, bc_y + bc_h / 2 - 3, label)
+
+    # ─── Freeform text elements (above form text) ────────────────
+    if freeform_elements:
+        above_text = sorted(
+            (e for e in freeform_elements if e.get("type") == "text"),
+            key=lambda e: e.get("zIndex", 0),
+        )
+        for el in above_text:
+            _draw_freeform_element(c, el, spread_data)
 
     c.showPage()
     c.save()

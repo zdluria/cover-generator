@@ -173,6 +173,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         interaction.selectedElement = null;
         showElementProps(null);
         canvas.draw();
+        scheduleAutoSave();
     });
 
     // ─── Snap Buttons ──────────────────────────────────────────────
@@ -222,6 +223,34 @@ document.addEventListener('DOMContentLoaded', async () => {
         showElementProps(el);
         canvas.draw();
     });
+
+    // ─── Layer Controls ────────────────────────────────────────────
+    // Peer scope = same type, so images shuffle among images (stay below text)
+    // and freeform text shuffles among text (stays above form text).
+    function _peers(el) {
+        return canvas.elements.filter(e => e.type === el.type);
+    }
+    function moveLayer(op) {
+        const el = interaction.selectedElement;
+        if (!el) return;
+        const peers = _peers(el).sort((a, b) => a.zIndex - b.zIndex);
+        if (peers.length < 2) return;
+        const i = peers.indexOf(el);
+        if (op === 'front')    { el.zIndex = peers[peers.length - 1].zIndex + 1; }
+        else if (op === 'back') { el.zIndex = peers[0].zIndex - 1; }
+        else if (op === 'forward' && i < peers.length - 1) {
+            const nxt = peers[i + 1];
+            [el.zIndex, nxt.zIndex] = [nxt.zIndex, el.zIndex];
+        } else if (op === 'backward' && i > 0) {
+            const prv = peers[i - 1];
+            [el.zIndex, prv.zIndex] = [prv.zIndex, el.zIndex];
+        }
+        canvas.draw();
+    }
+    document.getElementById('prop-layer-front').addEventListener('click',    () => moveLayer('front'));
+    document.getElementById('prop-layer-forward').addEventListener('click',  () => moveLayer('forward'));
+    document.getElementById('prop-layer-backward').addEventListener('click', () => moveLayer('backward'));
+    document.getElementById('prop-layer-back').addEventListener('click',     () => moveLayer('back'));
 
     // ─── Image Adjustment Sliders ──────────────────────────────────
     const adjSliders = [
@@ -386,6 +415,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             canvas.draw();
             showElementProps(interaction.selectedElement);
+            scheduleAutoSave();
         },
         onSelect: (el) => {
             showElementProps(el);
@@ -434,6 +464,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         interaction.selectedElement = el;
         showElementProps(el);
         canvas.draw();
+        scheduleAutoSave();
     });
 
     document.getElementById('btn-add-shape').addEventListener('click', () => {
@@ -456,42 +487,76 @@ document.addEventListener('DOMContentLoaded', async () => {
         interaction.selectedElement = el;
         showElementProps(el);
         canvas.draw();
+        scheduleAutoSave();
     });
 
+    // Placement picker modal — resolves to 'front' | 'back' | 'spine' | 'wrap' or null
+    function pickPlacement() {
+        return new Promise(resolve => {
+            const modal = document.getElementById('placement-modal');
+            const close = () => {
+                modal.hidden = true;
+                modal.querySelectorAll('[data-placement]').forEach(b => b.onclick = null);
+                modal.querySelector('#placement-modal-close').onclick = null;
+                modal.querySelector('.modal-backdrop').onclick = null;
+            };
+            modal.querySelectorAll('[data-placement]').forEach(btn => {
+                btn.onclick = () => { const v = btn.dataset.placement; close(); resolve(v); };
+            });
+            modal.querySelector('#placement-modal-close').onclick = () => { close(); resolve(null); };
+            modal.querySelector('.modal-backdrop').onclick = () => { close(); resolve(null); };
+            modal.hidden = false;
+        });
+    }
+
+    // Size/position for a freeform image element based on placement choice.
+    // `extendEdges` tells the renderer to fill the area outside these bounds by
+    // stretching the image's edge pixels — used for the "wrap-extend" mode where
+    // the real image stays on the front cover but spine + back are filled as bleed.
+    function placementGeometry(placement, s) {
+        if (placement === 'back')        return { x: 0,                y: 0, width: s.spine_x,                        height: s.spread_height, zIndex: 1, extendEdges: false };
+        if (placement === 'spine')       return { x: s.spine_x,        y: 0, width: s.spine_width,                    height: s.spread_height, zIndex: 1, extendEdges: false };
+        if (placement === 'wrap')        return { x: 0,                y: 0, width: s.spread_width,                   height: s.spread_height, zIndex: 0, extendEdges: false };
+        if (placement === 'wrap-extend') return { x: s.front_cover_x,  y: 0, width: s.spread_width - s.front_cover_x, height: s.spread_height, zIndex: 0, extendEdges: true };
+        return                                  { x: s.front_cover_x,  y: 0, width: s.spread_width - s.front_cover_x, height: s.spread_height, zIndex: 1, extendEdges: false };  // front
+    }
+
     document.getElementById('btn-add-image').addEventListener('click', () => {
-        // Create a file input and trigger it
+        if (!currentSpread) return;
         const input = document.createElement('input');
         input.type = 'file';
         input.accept = 'image/*';
         input.addEventListener('change', async () => {
-            if (!input.files.length || !currentSpread) return;
+            if (!input.files.length) return;
+
+            const placement = await pickPlacement();
+            if (!placement) return;  // user cancelled
+
             const fd = new FormData();
             fd.append('file', input.files[0]);
             try {
                 const r = await (await fetch('/api/upload-image', { method: 'POST', body: fd })).json();
                 if (r.error) { alert(r.error); return; }
 
-                // Show PPI warning if applicable
                 if (r.ppi_warning) {
                     showStatus(r.ppi_warning, 'error');
                 }
 
                 const s = currentSpread;
-                const frontX = s.front_cover_x;
-                const topTrim = s.bleed + (s.wrap || 0);
+                const geom = placementGeometry(placement, s);
                 const el = createImageElement({
                     name: input.files[0].name.replace(/\.[^.]+$/, ''),
                     src: r.url,
                     filename: r.filename,
-                    x: frontX,
-                    y: topTrim,
-                    width: s.trim_width,
-                    height: s.trim_height,
+                    x: geom.x,
+                    y: geom.y,
+                    width: geom.width,
+                    height: geom.height,
                     fit: 'cover',
-                    zIndex: canvas.elements.length,
+                    zIndex: geom.zIndex,
+                    extendEdges: geom.extendEdges,
                 });
 
-                // Load the image object for rendering
                 const img = new Image();
                 img.crossOrigin = 'anonymous';
                 img.onload = () => {
@@ -500,11 +565,31 @@ document.addEventListener('DOMContentLoaded', async () => {
                     interaction.selectedElement = el;
                     showElementProps(el);
                     canvas.draw();
+                    scheduleAutoSave();
                 };
                 img.src = r.url;
             } catch (err) { alert('Upload failed: ' + err.message); }
         });
         input.click();
+    });
+
+    // ─── Lock toggle (disable hit-testing so two-finger scroll pans the preview) ───
+    const lockBtn = document.getElementById('btn-lock-canvas');
+    const lockLabel = document.getElementById('lock-canvas-label');
+    lockBtn.addEventListener('click', () => {
+        interaction.locked = !interaction.locked;
+        lockLabel.textContent = interaction.locked ? 'Locked' : 'Unlocked';
+        lockBtn.classList.toggle('btn-active', interaction.locked);
+        lockBtn.title = interaction.locked
+            ? 'Canvas locked — click to unlock and edit'
+            : 'Lock the canvas so two-finger scroll pans the preview without moving images';
+        // Drop any in-flight selection state when locking
+        if (interaction.locked) {
+            interaction.selectedElements = [];
+            interaction.selectedSlot = null;
+            showElementProps(null);
+            canvas.draw();
+        }
     });
 
     // ─── Reset Layout Positions ─────────────────────────────────
@@ -540,6 +625,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         canvas.elements.push(el);
         renderFadeControls();
         canvas.draw();
+        scheduleAutoSave();
         return el;
     }
 
@@ -1028,6 +1114,53 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    // ─── Spine offset numeric inputs (two-way sync) + Reset button + readout ───
+    document.querySelectorAll('.spine-offset-num').forEach(num => {
+        const slider = document.getElementById(num.dataset.target);
+        if (!slider) return;
+        // num → slider
+        num.addEventListener('input', () => {
+            const v = num.value === '' ? 0 : parseInt(num.value, 10);
+            if (Number.isNaN(v)) return;
+            const min = parseInt(slider.min, 10), max = parseInt(slider.max, 10);
+            const clamped = Math.max(min, Math.min(max, v));
+            slider.value = clamped;
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        // slider → num
+        slider.addEventListener('input', () => {
+            if (document.activeElement !== num) num.value = slider.value;
+        });
+    });
+
+    function updateSpineOffsetReadout() {
+        const readout = document.getElementById('spine-offset-readout');
+        if (!readout) return;
+        const v = id => parseInt(document.getElementById(id).value, 10) || 0;
+        const sx = v('spine-offset-x'), sy = v('spine-offset-y');
+        const ex = v('spine-eng-offset-x'), ey = v('spine-eng-offset-y');
+        const hx = v('spine-heb-offset-x'), hy = v('spine-heb-offset-y');
+        const fmt = n => (n > 0 ? `+${n}` : `${n}`);
+        readout.innerHTML =
+            `Eng: X ${fmt(sx + ex)}pt, Y ${fmt(sy + ey)}pt<br>` +
+            `Heb: X ${fmt(sx + hx)}pt, Y ${fmt(sy + hy)}pt`;
+    }
+    ['spine-offset-x','spine-offset-y','spine-eng-offset-x','spine-eng-offset-y','spine-heb-offset-x','spine-heb-offset-y']
+        .forEach(id => document.getElementById(id).addEventListener('input', updateSpineOffsetReadout));
+    updateSpineOffsetReadout();
+
+    document.getElementById('btn-spine-center').addEventListener('click', () => {
+        ['spine-offset-x','spine-offset-y','spine-eng-offset-x','spine-eng-offset-y','spine-heb-offset-x','spine-heb-offset-y']
+            .forEach(id => {
+                const el = document.getElementById(id);
+                el.value = 0;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        document.querySelectorAll('.spine-offset-num').forEach(n => { n.value = 0; });
+        updateSpineOffsetReadout();
+        showStatus('Spine offsets reset to center', 'success');
+    });
+
     // ─── Zoom (must be before recalculate) ─────────────────────
     const zoomLabel = document.getElementById('zoom-level');
     function setZoomLabel(z) { zoomLabel.textContent = `${Math.round(z * 100)}%`; }
@@ -1036,6 +1169,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('zoom-out').addEventListener('click', () => setZoomLabel(canvas.setZoom(canvas.zoom - 0.1)));
     document.getElementById('zoom-fit').addEventListener('click', () => setZoomLabel(canvas.fitToContainer()));
     window.addEventListener('resize', () => setZoomLabel(canvas.fitToContainer()));
+
+    // Sidebar collapse toggles. Hiding a panel widens .panel-preview;
+    // a fitToContainer() then re-centers the cover at the natural fit zoom.
+    function toggleSidebar(panelSelector, btn, expandedGlyph, collapsedGlyph) {
+        const panel = document.querySelector(panelSelector);
+        if (!panel) return;
+        panel.classList.toggle('collapsed');
+        const collapsed = panel.classList.contains('collapsed');
+        btn.textContent = collapsed ? collapsedGlyph : expandedGlyph;
+        btn.title = collapsed ? 'Expand panel' : 'Collapse panel';
+        // Wait for layout to settle, then refit
+        requestAnimationFrame(() => setZoomLabel(canvas.fitToContainer()));
+    }
+    const leftBtn  = document.getElementById('toggle-left-panel');
+    const rightBtn = document.getElementById('toggle-right-panel');
+    leftBtn.addEventListener('click',  () => toggleSidebar('.panel-settings', leftBtn,  '«', '»'));
+    rightBtn.addEventListener('click', () => toggleSidebar('.panel-content',  rightBtn, '»', '«'));
 
     // Load saved config first (populates form fields before recalculate reads them)
     let savedConfig = null;
@@ -1094,6 +1244,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'spine-eng-offset-x', 'spine-eng-offset-y',
         'spine-heb-offset-x', 'spine-heb-offset-y',
         'spine-separator', 'spine-separator-gap', 'spine-separator-size',
+        'spine-lang-mode',
         'back-title', 'back-title-font', 'back-title-size', 'back-title-color',
         'back-title-letterspacing', 'back-title-lineheight', 'back-title-opacity',
         'back-text', 'back-text-font', 'back-text-size', 'back-text-color',
@@ -1296,7 +1447,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.querySelectorAll('.panel-content input, .panel-content textarea, .panel-content select').forEach(el => {
             if (el.type === 'checkbox') el.checked = el.defaultChecked;
             else if (el.type === 'color') el.value = el.defaultValue;
-            else if (el.tagName === 'SELECT') el.selectedIndex = 0;
+            else if (el.tagName === 'SELECT') {
+                // Prefer the configured data-default (font selects use this), otherwise the
+                // first <option marked selected> in the markup, otherwise selectedIndex 0.
+                const ddef = el.dataset.default;
+                if (ddef && [...el.options].some(o => o.value === ddef)) {
+                    el.value = ddef;
+                } else {
+                    const marked = [...el.options].find(o => o.defaultSelected);
+                    if (marked) el.value = marked.value;
+                    else el.selectedIndex = 0;
+                }
+            }
             else el.value = el.defaultValue;
         });
         // Sync display values
@@ -1308,6 +1470,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             const s = slider.nextElementSibling;
             if (s && s.classList.contains('spacing-val')) s.textContent = slider.value;
         });
+        document.querySelectorAll('.spine-offset-num').forEach(num => {
+            const slider = document.getElementById(num.dataset.target);
+            if (slider) num.value = slider.value;
+        });
+        if (typeof updateSpineOffsetReadout === 'function') updateSpineOffsetReadout();
         globalColorIds.forEach(id => {
             const picker = document.getElementById(id);
             const hex = document.getElementById(id + '-hex');
@@ -1439,6 +1606,212 @@ document.addEventListener('DOMContentLoaded', async () => {
             await refreshProjectList();
         }
     } catch (e) {}
+
+    // ─── Style Templates ────────────────────────────────────────
+    // A template is a partial config keyed by `kind`. Server holds the canonical
+    // field list per kind (TEMPLATE_FIELDS below mirrors it for client-side filtering).
+    const TEMPLATE_FIELDS = {
+        'spine-only': [
+            'spine-text', 'spine-hebrew',
+            'spine-font', 'spine-hebrew-font',
+            'spine-text-color', 'spine-text-color-hex',
+            'spine-hebrew-color', 'spine-hebrew-color-hex',
+            'spine-size', 'spine-hebrew-size',
+            'spine-weight', 'spine-hebrew-weight',
+            'spine-italic', 'spine-hebrew-italic',
+            'spine-opacity', 'spine-hebrew-opacity',
+            'spine-offset-x', 'spine-offset-y',
+            'spine-eng-offset-x', 'spine-eng-offset-y',
+            'spine-heb-offset-x', 'spine-heb-offset-y',
+            'spine-separator', 'spine-separator-size', 'spine-separator-gap',
+            'spine-lang-mode',
+        ],
+        'effects': ['_fades', '_elements'],
+    };
+
+    // Text fields each kind should clear before applying its own values, so a
+    // 'spine-only' template produces a cover with truly only spine text.
+    const TEMPLATE_WIPE_TEXT = {
+        'spine-only': [
+            'title', 'subtitle', 'author', 'hebrew-title',
+            'back-title', 'back-text', 'back-hebrew', 'isbn',
+        ],
+    };
+
+    const templateSelect = document.getElementById('template-select');
+
+    async function refreshTemplateList() {
+        const templates = await fetchJSON('/api/templates/list');
+        templateSelect.innerHTML = '<option value="">Templates...</option>';
+        // Group by kind for clarity
+        const byKind = templates.reduce((acc, t) => { (acc[t.kind] = acc[t.kind] || []).push(t); return acc; }, {});
+        Object.keys(byKind).sort().forEach(kind => {
+            const grp = document.createElement('optgroup');
+            grp.label = kind;
+            byKind[kind].forEach(t => {
+                const opt = document.createElement('option');
+                opt.value = t.filename;
+                opt.dataset.kind = t.kind;
+                opt.textContent = t.builtin ? `${t.name} ★` : t.name;
+                grp.appendChild(opt);
+            });
+            templateSelect.appendChild(grp);
+        });
+    }
+
+    function pickTemplateFields(config, kind) {
+        const keys = TEMPLATE_FIELDS[kind] || [];
+        const out = {};
+        keys.forEach(k => { if (config[k] !== undefined) out[k] = config[k]; });
+        return out;
+    }
+
+    // Apply a template as a SURGICAL OVERLAY — only the fields listed for the
+    // template's kind are touched. Images, project state, and other settings
+    // not in the template's field group are left alone.
+    function applyTemplate(template) {
+        const kind = template.kind;
+        const fields = template.fields || {};
+        const wipeFields = TEMPLATE_WIPE_TEXT[kind] || [];
+
+        // For text templates that wipe other fields, ask for confirmation if
+        // any of those fields currently have content.
+        if (wipeFields.length) {
+            const hasContent = wipeFields.some(id => {
+                const el = document.getElementById(id);
+                return el && (el.value || '').trim() !== '';
+            });
+            if (hasContent) {
+                const ok = confirm(
+                    `Apply "${template.name}"? This will clear the front and back cover text ` +
+                    `(title, subtitle, author, etc.) and replace the spine settings with the template's.`
+                );
+                if (!ok) return;
+            }
+        }
+
+        _suppressAutoSave = true;
+
+        if (kind === 'effects') {
+            // Effects templates own the fades + freeform-element layers, so
+            // clearing them first matches the user's expectation that the
+            // template fully defines the effects state.
+            fadeElements.forEach(el => {
+                const ci = canvas.elements.indexOf(el);
+                if (ci !== -1) canvas.elements.splice(ci, 1);
+            });
+            fadeElements.length = 0;
+            canvas.elements.length = 0;
+            renderFadeControls();
+            if (Array.isArray(fields._fades)) {
+                fields._fades.forEach(f => addFadeOverlay(f));
+            }
+            if (Array.isArray(fields._elements)) {
+                fields._elements.forEach(props => {
+                    let el;
+                    if (props.type === 'image') {
+                        el = createImageElement(props);
+                        if (props.filename) {
+                            const img = new Image();
+                            img.crossOrigin = 'anonymous';
+                            img.onload = () => { el._imgObj = img; canvas.draw(); };
+                            img.src = props.src || `/uploads/${props.filename}`;
+                            el.src = img.src;
+                        }
+                    } else if (props.type === 'text') {
+                        el = createTextElement(props);
+                    } else if (props.type === 'shape') {
+                        el = createShapeElement(props);
+                    }
+                    if (el) canvas.elements.push(el);
+                });
+            }
+        } else {
+            // Text-style templates (spine-only, etc.): set just the listed
+            // form fields and let the existing input listeners propagate.
+            const allowedKeys = TEMPLATE_FIELDS[kind] || Object.keys(fields);
+
+            // Wipe non-template text fields first so the cover ends up showing
+            // only what the template provides.
+            wipeFields.forEach(id => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                if (el.type === 'checkbox') el.checked = false;
+                else el.value = '';
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+
+            Object.keys(fields).forEach(key => {
+                if (!allowedKeys.includes(key)) return;
+                const el = document.getElementById(key);
+                if (!el) return;
+                if (el.type === 'checkbox') el.checked = !!fields[key];
+                else el.value = fields[key];
+                // Sync paired hex input next to color pickers
+                if (el.type === 'color') {
+                    const hex = document.getElementById(key + '-hex');
+                    if (hex) hex.value = fields[key];
+                }
+                // Update slider value labels
+                const ns = el.nextElementSibling;
+                if (ns && (ns.classList.contains('spacing-val') || ns.classList.contains('font-size-val'))) {
+                    ns.textContent = fields[key];
+                }
+                // Fire input/change so dependent UI (live preview, etc.) updates
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+        }
+
+        canvas.draw();
+        recalculate().then(() => { _suppressAutoSave = false; scheduleAutoSave(); });
+    }
+
+    templateSelect.addEventListener('change', async () => {
+        const filename = templateSelect.value;
+        templateSelect.value = '';  // reset so re-selecting the same one works
+        if (!filename) return;
+        const tpl = await fetchJSON('/api/templates/load', { method: 'POST', body: { filename } });
+        if (tpl && !tpl.error) {
+            applyTemplate(tpl);
+            showStatus(`Applied template "${tpl.name}"`, 'success');
+        }
+    });
+
+    document.getElementById('btn-save-spine-template').addEventListener('click', async () => {
+        const name = prompt('Spine template name:');
+        if (!name) return;
+        const fields = pickTemplateFields(gatherConfig(), 'spine-only');
+        const r = await fetchJSON('/api/templates/save', {
+            method: 'POST',
+            body: { name, kind: 'spine-only', fields },
+        });
+        if (r && !r.error) {
+            await refreshTemplateList();
+            showStatus(`Saved spine template "${name}"`, 'success');
+        } else {
+            showStatus(`Save failed: ${r && r.error}`, 'error');
+        }
+    });
+
+    document.getElementById('btn-save-effects-template').addEventListener('click', async () => {
+        const name = prompt('Effects template name:');
+        if (!name) return;
+        const fields = pickTemplateFields(gatherConfig(), 'effects');
+        const r = await fetchJSON('/api/templates/save', {
+            method: 'POST',
+            body: { name, kind: 'effects', fields },
+        });
+        if (r && !r.error) {
+            await refreshTemplateList();
+            showStatus(`Saved effects template "${name}"`, 'success');
+        } else {
+            showStatus(`Save failed: ${r && r.error}`, 'error');
+        }
+    });
+
+    await refreshTemplateList();
 
     // ─── iTerm ──────────────────────────────────────────────────
     document.getElementById('btn-iterm').addEventListener('click', async () => {
@@ -1736,6 +2109,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             spine_separator: val('spine-separator'),
             spine_separator_gap: parseInt(val('spine-separator-gap')) || 10,
             spine_separator_size: parseInt(val('spine-separator-size')) || 9,
+            spine_lang_mode: val('spine-lang-mode') || 'auto',
             back_title: val('back-title'),
             back_title_size: parseInt(val('back-title-size')) || 18,
             back_title_color: val('back-title-color'),
@@ -1851,6 +2225,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 spine_separator: val('spine-separator'),
                 spine_separator_gap: parseInt(val('spine-separator-gap')) || 10,
                 spine_separator_size: parseInt(val('spine-separator-size')) || 9,
+                spine_lang_mode: val('spine-lang-mode') || 'auto',
                 back_title: val('back-title'),
                 back_title_font: val('back-title-font'),
                 back_title_size: parseInt(val('back-title-size')) || 18,
@@ -1912,6 +2287,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     x: el.x, y: el.y, width: el.width, height: el.height,
                     opacity: el.opacity,
                 })),
+                // Freeform image/shape/text elements (added via the Image/Shape/Text toolbar buttons)
+                elements: canvas.elements.filter(e => e.type !== 'fade' && e.visible !== false).map(serializeFreeformElement),
                 // Text position overrides (from canvas drag/resize)
                 element_positions: Object.keys(formElementPositions).length > 0 ? formElementPositions : null,
             };
@@ -2141,6 +2518,39 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // ─── Config ─────────────────────────────────────────────────
 
+    // Serialize a freeform image/text/shape element for the server.
+    // Skips runtime-only props (loaded image object, DOM refs).
+    function serializeFreeformElement(el) {
+        const out = {
+            type: el.type, name: el.name,
+            x: el.x, y: el.y, width: el.width, height: el.height,
+            rotation: el.rotation || 0, opacity: el.opacity != null ? el.opacity : 1,
+            zIndex: el.zIndex || 0,
+        };
+        if (el.type === 'image') {
+            Object.assign(out, {
+                filename: el.filename, src: el.src, fit: el.fit || 'cover',
+                brightness: el.brightness, contrast: el.contrast, saturate: el.saturate,
+                shadows: el.shadows, blackPoint: el.blackPoint,
+                extendEdges: !!el.extendEdges,
+            });
+        } else if (el.type === 'text') {
+            Object.assign(out, {
+                text: el.text, fontFamily: el.fontFamily, fontSize: el.fontSize,
+                fontWeight: el.fontWeight, color: el.color, align: el.align,
+                rtl: !!el.rtl, letterSpacing: el.letterSpacing || 0,
+                lineHeight: el.lineHeight || 1.3, uppercase: !!el.uppercase,
+            });
+        } else if (el.type === 'shape') {
+            Object.assign(out, {
+                shapeType: el.shapeType, fillColor: el.fillColor,
+                strokeColor: el.strokeColor, strokeWidth: el.strokeWidth,
+                cornerRadius: el.cornerRadius,
+            });
+        }
+        return out;
+    }
+
     function gatherConfig() {
         const config = {};
         allInputs.forEach(id => { config[id] = val(id); });
@@ -2185,6 +2595,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 opacity: el.opacity,
             }));
         }
+        // Freeform elements (image/text/shape)
+        const freeform = canvas.elements.filter(e => e.type !== 'fade');
+        if (freeform.length > 0) {
+            config['_elements'] = freeform.map(serializeFreeformElement);
+        }
         return config;
     }
 
@@ -2196,7 +2611,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (key.startsWith('_')) return; // skip internal keys
             const el = document.getElementById(key);
             if (!el) return;
-            if (el.type === 'checkbox') el.checked = value;
+            if (el.type === 'checkbox') el.checked = !!value;
+            else if (el.tagName === 'SELECT' && (value === '' || value == null)) {
+                // Empty saved value for a select → keep the (data-default) value
+                // resetToDefaults set, instead of clearing the select
+                return;
+            }
             else el.value = value;
         });
         // Sync spine band controls visibility
@@ -2215,6 +2635,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 valSpan.textContent = slider.value;
             }
         });
+        // Sync spine-offset numeric inputs to their target sliders + refresh readout
+        document.querySelectorAll('.spine-offset-num').forEach(num => {
+            const slider = document.getElementById(num.dataset.target);
+            if (slider) num.value = slider.value;
+        });
+        if (typeof updateSpineOffsetReadout === 'function') updateSpineOffsetReadout();
         // Sync font size display values
         document.querySelectorAll('.font-size-slider').forEach(slider => {
             const valSpan = slider.nextElementSibling;
@@ -2270,6 +2696,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Restore fade overlays
         if (config['_fades'] && Array.isArray(config['_fades'])) {
             config['_fades'].forEach(f => addFadeOverlay(f));
+        }
+        // Restore freeform image/text/shape elements
+        if (config['_elements'] && Array.isArray(config['_elements'])) {
+            config['_elements'].forEach(props => {
+                let el;
+                if (props.type === 'image') {
+                    el = createImageElement(props);
+                    if (props.filename) {
+                        const img = new Image();
+                        img.crossOrigin = 'anonymous';
+                        img.onload = () => { el._imgObj = img; canvas.draw(); };
+                        img.src = props.src || `/uploads/${props.filename}`;
+                        el.src = img.src;
+                    }
+                } else if (props.type === 'text') {
+                    el = createTextElement(props);
+                } else if (props.type === 'shape') {
+                    el = createShapeElement(props);
+                }
+                if (el) canvas.elements.push(el);
+            });
         }
     }
 

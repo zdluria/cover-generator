@@ -30,11 +30,41 @@ UPLOADS_DIR = os.path.join(COVERS_DIR, "uploads")
 OUTPUT_DIR = os.path.join(COVERS_DIR, "output")
 CONFIG_PATH = os.path.join(COVERS_DIR, "config.json")
 PROJECTS_DIR = os.path.join(COVERS_DIR, "projects")
+STYLE_TEMPLATES_DIR = os.path.join(COVERS_DIR, "style_templates")
 PROJECT_DIR = os.path.dirname(COVERS_DIR)
 
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(PROJECTS_DIR, exist_ok=True)
+os.makedirs(STYLE_TEMPLATES_DIR, exist_ok=True)
+
+
+# Field groups by template kind. The same list drives both "save"
+# (which fields to extract from the current config) and "apply"
+# (which fields to overlay on top of the current state).
+STYLE_TEMPLATE_FIELDS = {
+    "spine-only": [
+        "spine-text", "spine-hebrew",
+        "spine-font", "spine-hebrew-font",
+        "spine-text-color", "spine-text-color-hex",
+        "spine-hebrew-color", "spine-hebrew-color-hex",
+        "spine-size", "spine-hebrew-size",
+        "spine-weight", "spine-hebrew-weight",
+        "spine-italic", "spine-hebrew-italic",
+        "spine-opacity", "spine-hebrew-opacity",
+        "spine-offset-x", "spine-offset-y",
+        "spine-eng-offset-x", "spine-eng-offset-y",
+        "spine-heb-offset-x", "spine-heb-offset-y",
+        "spine-separator", "spine-separator-size", "spine-separator-gap",
+        "spine-lang-mode",
+    ],
+    "effects": ["_fades", "_elements"],
+}
+
+
+def _safe_template_name(name):
+    safe = "".join(c for c in (name or "") if c.isalnum() or c in " _-").strip()
+    return safe
 
 # Initialize Shopify client (auto-loads from .env)
 shopify = ShopifyClient()
@@ -364,6 +394,7 @@ def api_generate_pdf():
         "spine_separator": data.get("spine_separator", "bullet"),
         "spine_separator_gap": int(data.get("spine_separator_gap", 10)),
         "spine_separator_size": int(data.get("spine_separator_size", 9) or 9),
+        "spine_lang_mode": data.get("spine_lang_mode", "auto") or "auto",
         # Back cover
         "back_title": data.get("back_title", ""),
         "back_title_font": data.get("back_title_font", "EBGaramond"),
@@ -444,6 +475,14 @@ def api_generate_pdf():
     # Fade overlays
     fades = data.get("fades", [])
 
+    # Freeform image/text/shape elements (from the canvas toolbar)
+    freeform_elements = data.get("elements") or []
+    # Resolve image paths for freeform images
+    for el in freeform_elements:
+        if el.get("type") == "image" and el.get("filename"):
+            path = os.path.join(UPLOADS_DIR, el["filename"])
+            el["_path"] = path if os.path.isfile(path) else None
+
     # Text position overrides from canvas drag/resize
     element_positions = data.get("element_positions") or {}
 
@@ -460,6 +499,7 @@ def api_generate_pdf():
         wrap_image_adj=wrap_adj,
         wrap_no_spine_image_adj=wrap_no_spine_adj,
         fades=fades,
+        freeform_elements=freeform_elements,
         element_positions=element_positions,
     )
 
@@ -552,6 +592,100 @@ def api_delete_project():
     if os.path.isfile(path):
         os.remove(path)
     return jsonify({"status": "deleted"})
+
+
+# ─── Style Templates (spine-only / effects / etc.) ────────────────────────────
+
+@app.route("/api/templates/list")
+def api_list_templates():
+    """List style templates (built-ins + user-saved)."""
+    templates = []
+    for fname in sorted(os.listdir(STYLE_TEMPLATES_DIR)):
+        if not fname.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(STYLE_TEMPLATES_DIR, fname)) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        templates.append({
+            "filename": fname,
+            "name": data.get("name") or os.path.splitext(fname)[0],
+            "kind": data.get("kind", ""),
+            "builtin": bool(data.get("builtin")),
+            "description": data.get("description", ""),
+        })
+    # Built-ins first, then alphabetical
+    templates.sort(key=lambda t: (not t["builtin"], t["name"].lower()))
+    return jsonify(templates)
+
+
+@app.route("/api/templates/save", methods=["POST"])
+def api_save_template():
+    """Save a partial config as a named template under a `kind`."""
+    data = request.get_json() or {}
+    name = (data.get("name") or "").strip()
+    kind = data.get("kind") or ""
+    fields = data.get("fields") or {}
+    if not name:
+        return jsonify({"error": "Template name is required"}), 400
+    if kind not in STYLE_TEMPLATE_FIELDS:
+        return jsonify({"error": f"Unknown template kind '{kind}'"}), 400
+    safe = _safe_template_name(name)
+    if not safe:
+        return jsonify({"error": "Invalid template name"}), 400
+    path = os.path.join(STYLE_TEMPLATES_DIR, f"{safe}.json")
+    payload = {
+        "name": name,
+        "kind": kind,
+        "description": data.get("description", ""),
+        "fields": fields,
+    }
+    with open(path, "w") as f:
+        json.dump(payload, f, indent=2)
+    return jsonify({"status": "saved", "filename": f"{safe}.json", "name": name})
+
+
+@app.route("/api/templates/load", methods=["POST"])
+def api_load_template():
+    """Return a template's contents by filename."""
+    data = request.get_json() or {}
+    filename = data.get("filename", "")
+    # Only allow simple filenames to avoid traversal
+    if "/" in filename or "\\" in filename or not filename.endswith(".json"):
+        return jsonify({"error": "Invalid filename"}), 400
+    path = os.path.join(STYLE_TEMPLATES_DIR, filename)
+    if not os.path.isfile(path):
+        return jsonify({"error": "Template not found"}), 404
+    with open(path) as f:
+        return jsonify(json.load(f))
+
+
+@app.route("/api/templates/delete", methods=["POST"])
+def api_delete_template():
+    """Delete a user-saved template (built-ins are protected)."""
+    data = request.get_json() or {}
+    filename = data.get("filename", "")
+    if "/" in filename or "\\" in filename or not filename.endswith(".json"):
+        return jsonify({"error": "Invalid filename"}), 400
+    path = os.path.join(STYLE_TEMPLATES_DIR, filename)
+    if not os.path.isfile(path):
+        return jsonify({"error": "Template not found"}), 404
+    try:
+        with open(path) as f:
+            existing = json.load(f)
+        if existing.get("builtin"):
+            return jsonify({"error": "Built-in templates cannot be deleted"}), 403
+    except (OSError, ValueError):
+        pass
+    os.remove(path)
+    return jsonify({"status": "deleted"})
+
+
+@app.route("/api/templates/field-groups")
+def api_template_field_groups():
+    """Return the canonical field groups by kind so the client filters consistently."""
+    return jsonify(STYLE_TEMPLATE_FIELDS)
 
 
 # ─── Shopify Routes ─────────────────────────────────────────────────────────

@@ -20,6 +20,8 @@ class InteractionManager {
 
         this.HANDLE_SIZE = 8;
         this.ROTATION_OFFSET = 20;
+        this.locked = false;  // when true, mouse/wheel interactions are inert so the
+                              // user can scroll the preview without nudging images
 
         this._bindEvents();
     }
@@ -146,6 +148,7 @@ class InteractionManager {
     // ─── Mouse Down ─────────────────────────────────────────────
 
     _onMouseDown(e) {
+        if (this.locked) return;
         if (e.button !== 0) return;
         const { clientX, clientY } = e;
 
@@ -375,6 +378,7 @@ class InteractionManager {
     // ─── Wheel (Slot Image Zoom) ────────────────────────────────
 
     _onWheel(e) {
+        if (this.locked) return;  // pass-through so two-finger scroll moves the preview
         if (!this.opts.hitTestSlot || !this.opts.onSlotZoom) return;
         const pos = this.screenToInches(e.clientX, e.clientY);
         const slot = this.opts.hitTestSlot(pos.x, pos.y);

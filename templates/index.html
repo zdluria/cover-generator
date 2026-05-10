@@ -38,6 +38,11 @@
                 <button id="btn-delete-project" class="btn btn-ghost" title="Delete current project">
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                 </button>
+                <select id="template-select" class="input project-dropdown" title="Apply a saved template (text style or effects)">
+                    <option value="">Templates...</option>
+                </select>
+                <button id="btn-save-spine-template" class="btn btn-ghost" title="Save current spine text settings as a reusable template">Save Spine</button>
+                <button id="btn-save-effects-template" class="btn btn-ghost" title="Save current fades and freeform elements as a reusable template">Save Effects</button>
             </div>
             <button id="btn-iterm" class="btn btn-ghost" title="Open iTerm2 to project directory">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1" y="2" width="14" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M4 7l3 2-3 2M8 11h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -177,6 +182,8 @@
 
         <!-- CENTER: Canvas Preview -->
         <section class="panel panel-preview">
+            <button id="toggle-left-panel" class="sidebar-toggle sidebar-toggle-left" title="Collapse/expand settings panel">«</button>
+            <button id="toggle-right-panel" class="sidebar-toggle sidebar-toggle-right" title="Collapse/expand content panel">»</button>
             <div class="preview-toolbar">
                 <span class="preview-label" id="preview-dimensions">Cover Preview</span>
                 <div class="preview-zoom">
@@ -202,6 +209,11 @@
                 <div class="toolbar-separator"></div>
                 <button id="btn-to-elements" class="btn btn-ghost btn-sm" title="Reset all text positions to their default layout positions">
                     Reset Layout
+                </button>
+                <div class="toolbar-separator"></div>
+                <button id="btn-lock-canvas" class="btn btn-ghost btn-sm" title="Lock the canvas so two-finger scroll pans the preview without moving images">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 7V5a4 4 0 018 0v2M3 7h10v7H3V7z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+                    <span id="lock-canvas-label">Unlocked</span>
                 </button>
             </div>
             <div id="element-props" class="element-props" hidden>
@@ -234,6 +246,12 @@
                     <button id="prop-snap-spine" class="btn btn-ghost btn-sm" title="Snap to spine zone">Spine</button>
                     <button id="prop-snap-front" class="btn btn-ghost btn-sm" title="Snap to front cover">Front</button>
                     <button id="prop-snap-back" class="btn btn-ghost btn-sm" title="Snap to back cover">Back</button>
+                </div>
+                <div class="prop-group" id="prop-layer-group">
+                    <button id="prop-layer-back"     class="btn btn-ghost btn-sm" title="Send to back">⇤</button>
+                    <button id="prop-layer-backward" class="btn btn-ghost btn-sm" title="Send backward">←</button>
+                    <button id="prop-layer-forward"  class="btn btn-ghost btn-sm" title="Bring forward">→</button>
+                    <button id="prop-layer-front"    class="btn btn-ghost btn-sm" title="Bring to front">⇥</button>
                 </div>
                 <button id="prop-delete" class="btn btn-ghost btn-sm" style="color:var(--danger);margin-left:auto" title="Delete element">
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -399,6 +417,15 @@
                 <section class="settings-group">
                     <h3 class="group-title">Spine</h3>
                     <div class="field">
+                        <span class="field-label">Languages</span>
+                        <select id="spine-lang-mode" class="input" style="font-size:11px" title="Choose which language(s) to render on the spine">
+                            <option value="auto" selected>Auto (English + Hebrew if both set)</option>
+                            <option value="english_only">English only</option>
+                            <option value="hebrew_only">Hebrew only</option>
+                        </select>
+                        <p class="field-hint">Single-language modes hide the other script and the separator, and center the visible text on the spine.</p>
+                    </div>
+                    <div class="field">
                         <div class="field-label-row">
                             <span class="field-label">Spine Text (English)</span>
                             <input type="color" id="spine-text-color" class="input-color-sm" value="#d4af37" title="Spine English text color">
@@ -462,27 +489,37 @@
                             <label class="field-label-sm">X</label>
                             <input type="range" id="spine-offset-x" class="spacing-slider" min="-200" max="200" value="0" title="Both: shift along spine">
                             <span class="spacing-val">0</span>
+                            <input type="number" class="spine-offset-num" data-target="spine-offset-x" min="-200" max="200" step="1" value="0" title="Type exact value">
                             <label class="field-label-sm" style="margin-left:6px">Y</label>
                             <input type="range" id="spine-offset-y" class="spacing-slider" min="-50" max="50" value="0" title="Both: shift across spine">
                             <span class="spacing-val">0</span>
+                            <input type="number" class="spine-offset-num" data-target="spine-offset-y" min="-50" max="50" step="1" value="0" title="Type exact value">
                         </div>
                         <span class="field-label" style="margin-top:4px">Position — English</span>
                         <div class="font-controls">
                             <label class="field-label-sm">X</label>
                             <input type="range" id="spine-eng-offset-x" class="spacing-slider" min="-200" max="200" value="0" title="English: shift along spine">
                             <span class="spacing-val">0</span>
+                            <input type="number" class="spine-offset-num" data-target="spine-eng-offset-x" min="-200" max="200" step="1" value="0" title="Type exact value">
                             <label class="field-label-sm" style="margin-left:6px">Y</label>
                             <input type="range" id="spine-eng-offset-y" class="spacing-slider" min="-50" max="50" value="0" title="English: shift across spine">
                             <span class="spacing-val">0</span>
+                            <input type="number" class="spine-offset-num" data-target="spine-eng-offset-y" min="-50" max="50" step="1" value="0" title="Type exact value">
                         </div>
                         <span class="field-label" style="margin-top:4px">Position — Hebrew</span>
                         <div class="font-controls">
                             <label class="field-label-sm">X</label>
                             <input type="range" id="spine-heb-offset-x" class="spacing-slider" min="-200" max="200" value="0" title="Hebrew: shift along spine">
                             <span class="spacing-val">0</span>
+                            <input type="number" class="spine-offset-num" data-target="spine-heb-offset-x" min="-200" max="200" step="1" value="0" title="Type exact value">
                             <label class="field-label-sm" style="margin-left:6px">Y</label>
                             <input type="range" id="spine-heb-offset-y" class="spacing-slider" min="-50" max="50" value="0" title="Hebrew: shift across spine">
                             <span class="spacing-val">0</span>
+                            <input type="number" class="spine-offset-num" data-target="spine-heb-offset-y" min="-50" max="50" step="1" value="0" title="Type exact value">
+                        </div>
+                        <div class="font-controls" style="margin-top:6px;align-items:center;gap:8px">
+                            <button id="btn-spine-center" class="btn btn-ghost btn-sm" type="button" title="Zero all six spine offsets">Center Spine Text</button>
+                            <span id="spine-offset-readout" class="field-label" style="font-family:monospace;font-size:10px;line-height:1.5"></span>
                         </div>
                     </div>
                     <div class="field">
@@ -701,6 +738,24 @@ Set in elegant typography with generous margins for reflection, this edition hon
             <div class="fonts-column">
                 <h3 class="fonts-column-title">Hebrew</h3>
                 <div id="font-list-he"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Placement Picker Modal (shown after "Add Image" file pick) -->
+    <div id="placement-modal" class="modal" hidden>
+        <div class="modal-backdrop"></div>
+        <div class="modal-content" style="max-width:420px">
+            <div class="modal-header">
+                <h3>Place image on…</h3>
+                <button class="modal-close" id="placement-modal-close">&times;</button>
+            </div>
+            <div class="modal-body" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;padding:16px">
+                <button class="btn btn-ghost" data-placement="front">Front Cover</button>
+                <button class="btn btn-ghost" data-placement="back">Back Cover</button>
+                <button class="btn btn-ghost" data-placement="spine">Spine</button>
+                <button class="btn btn-ghost" data-placement="wrap">Full Wrap</button>
+                <button class="btn btn-ghost" data-placement="wrap-extend" title="Image sits on the front cover; spine and back are filled by stretching the image's edge pixels outward">Front + Edge-Extend Wrap</button>
             </div>
         </div>
     </div>

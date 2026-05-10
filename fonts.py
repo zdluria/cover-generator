@@ -9,8 +9,11 @@ from reportlab.lib.fonts import addMapping
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
-PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FONTS_DIR = os.path.join(PROJECT_DIR, "fonts")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# Bundled font files live in `cover-generator/fonts/`. (Before the spinoff
+# from the latext monorepo, FONTS_DIR pointed at the parent's fonts/ — that
+# resolved to /home/zvi/fonts after the move and silently broke font lookup.)
+FONTS_DIR = os.path.join(_HERE, "fonts")
 
 # Suffixes to strip when identifying font families
 _SUFFIXES = [

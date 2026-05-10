@@ -1,0 +1,33 @@
+{
+  "name": "Spine Only — Black & Large",
+  "kind": "spine-only",
+  "builtin": true,
+  "description": "Built-in: spine text in black, larger size.",
+  "fields": {
+    "spine-text": "Tehillim — The Book of Psalms",
+    "spine-hebrew": "תהלים",
+    "spine-font": "EBGaramond",
+    "spine-hebrew-font": "FrankRuhlLibre",
+    "spine-text-color": "#000000",
+    "spine-text-color-hex": "#000000",
+    "spine-hebrew-color": "#000000",
+    "spine-hebrew-color-hex": "#000000",
+    "spine-size": 24,
+    "spine-hebrew-size": 24,
+    "spine-weight": 400,
+    "spine-hebrew-weight": 700,
+    "spine-italic": false,
+    "spine-hebrew-italic": false,
+    "spine-opacity": 100,
+    "spine-hebrew-opacity": 100,
+    "spine-offset-x": 0,
+    "spine-offset-y": 0,
+    "spine-eng-offset-x": 0,
+    "spine-eng-offset-y": 0,
+    "spine-heb-offset-x": 0,
+    "spine-heb-offset-y": 0,
+    "spine-separator": "bullet",
+    "spine-separator-size": 24,
+    "spine-separator-gap": 12
+  }
+}

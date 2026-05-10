@@ -383,10 +383,14 @@ html, body {
 
 .panel-preview {
     flex: 1;
+    min-width: 0;       /* lets flex:1 respect its allocation; without this the
+                           wide canvas inside expands the panel and pushes the
+                           right-edge toggle off-screen */
     display: flex;
     flex-direction: column;
     background: #0a0e14;
     border-right: 1px solid var(--border);
+    overflow: hidden;   /* contain the zoomed canvas; .preview-container handles scroll */
 }
 
 /* ─── Settings Groups ─────────────────────────────────────────────── */
@@ -732,6 +736,35 @@ select.input {
     border-color: transparent;
 }
 
+.btn-ghost.btn-active,
+.btn-ghost.btn-active:hover {
+    background: var(--accent);
+    color: var(--bg);
+    border-color: var(--accent);
+}
+
+/* Compact numeric input next to a slider for typing exact values */
+.spine-offset-num {
+    width: 44px;
+    padding: 2px 4px;
+    font-size: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    color: var(--text);
+    text-align: right;
+    -moz-appearance: textfield;
+}
+.spine-offset-num::-webkit-inner-spin-button,
+.spine-offset-num::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+.spine-offset-num:focus {
+    outline: 1px solid var(--accent);
+    border-color: var(--accent);
+}
+
 .btn-small {
     padding: 4px 10px;
     font-size: 0.8rem;
@@ -1002,22 +1035,61 @@ select.input {
 
 .preview-container {
     flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     overflow: auto;
     padding: 24px;
+    text-align: center;
     background:
         radial-gradient(circle at 50% 50%, rgba(88,166,255,0.03) 0%, transparent 70%),
         repeating-conic-gradient(#0e1218 0% 25%, #0c1016 0% 50%) 50% / 20px 20px;
 }
 
 #cover-canvas {
+    display: inline-block;
+    /* margin auto centers when canvas <= container; when zoomed past container,
+       overflow:auto on the parent lets the user scroll to every corner. */
+    margin: 0 auto;
     box-shadow:
         0 4px 24px rgba(0,0,0,0.5),
         0 0 0 1px rgba(255,255,255,0.05);
     border-radius: 2px;
 }
+
+/* Collapsible sidebars — clicking a floating toggle in the preview area hides
+   the corresponding aside; canvas refits to claim the freed space. */
+.panel-settings.collapsed,
+.panel-content.collapsed {
+    display: none;
+}
+.panel-preview {
+    position: relative;  /* anchor for floating sidebar toggles */
+}
+.sidebar-toggle {
+    position: absolute;
+    top: 8px;
+    z-index: 20;
+    width: 28px;
+    height: 28px;
+    background: rgba(0, 0, 0, 0.55);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    transition: background 0.15s, border-color 0.15s;
+}
+.sidebar-toggle:hover {
+    background: var(--accent);
+    color: var(--bg);
+    border-color: var(--accent);
+}
+.sidebar-toggle-left  { left: 8px; }
+.sidebar-toggle-right { right: 8px; }
 
 /* ─── Upload Zones ────────────────────────────────────────────────── */
 .upload-zone {

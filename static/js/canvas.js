@@ -182,10 +182,12 @@ class CoverCanvas {
             ctx.stroke();
         }
 
-        // ─── Fade Elements (above images, below text/ornaments) ───────
+        // ─── Freeform images/shapes/fades draw below text (above slot images) ───
         if (this.elements && this.elements.length > 0) {
-            const fades = this.elements.filter(e => e.type === 'fade').sort((a, b) => a.zIndex - b.zIndex);
-            for (const el of fades) {
+            const belowText = this.elements
+                .filter(e => e.type === 'fade' || e.type === 'image' || e.type === 'shape')
+                .sort((a, b) => a.zIndex - b.zIndex);
+            for (const el of belowText) {
                 if (!el.visible) continue;
                 this.drawElement(ctx, el);
             }
@@ -247,9 +249,18 @@ class CoverCanvas {
             ctx.translate(spineCX + spineOffY, spineCY + spineOffX);
             ctx.rotate(-Math.PI / 2);
 
-            const spineText = this.content.spine_text || '';
-            const spineHebrew = this.content.spine_hebrew || '';
+            const spineLangMode = this.content.spine_lang_mode || 'auto';
+            let spineText = this.content.spine_text || '';
+            let spineHebrew = this.content.spine_hebrew || '';
+            if (spineLangMode === 'english_only') spineHebrew = '';
+            else if (spineLangMode === 'hebrew_only') spineText = '';
 
+            // Em-box centering for the canvas preview — robust for any font/text
+            // pair (the canvas's native 'middle' baseline always centers the
+            // rendered glyphs on the rotation origin). The PDF generator uses
+            // probe-based optical centering via PIL for typographic correctness;
+            // the proof-mode alignment ticks below show the per-language probe
+            // offsets so the user can see and nudge cross-script alignment.
             ctx.textBaseline = 'middle';
 
             const spineEngFont = this.content.spine_font || '"EB Garamond", Georgia, serif';
@@ -262,11 +273,10 @@ class CoverCanvas {
                 const gapPx = (this.content.spine_separator_gap != null ? this.content.spine_separator_gap : 10) * this.dpi / 72;
                 const sepFontSize = ((this.content.spine_separator_size || 9)) * this.dpi / 72;
 
-                // Measure English
+                // Measure widths for composite layout
                 ctx.font = `${spineEngItalic}${spineEngWeight} ${spineEngSize}px ${spineEngFont}`;
                 const engTw = ctx.measureText(spineText).width;
 
-                // Measure separator at its own size
                 let sepTw = 0;
                 if (sepChar) {
                     ctx.font = `400 ${sepFontSize}px ${spineEngFont}`;
@@ -275,7 +285,6 @@ class CoverCanvas {
                     sepTw = gapPx; // just gap, no symbol
                 }
 
-                // Measure Hebrew
                 ctx.font = `${spineHebItalic}${spineHebWeight} ${spineHebSize}px ${spineHebFont}`;
                 ctx.direction = 'rtl';
                 const hebTw = ctx.measureText(spineHebrew).width;
@@ -284,20 +293,19 @@ class CoverCanvas {
                 const totalW = engTw + sepTw + hebTw;
                 let x = -totalW / 2;
 
-                // Draw English (with per-language offset)
+                // Draw English (textBaseline='middle' centers em-box on y=0;
+                // per-language offset nudges across the spine)
                 ctx.globalAlpha = spineEngOpacity;
                 ctx.fillStyle = spineEngColor;
                 ctx.font = `${spineEngItalic}${spineEngWeight} ${spineEngSize}px ${spineEngFont}`;
                 ctx.textAlign = 'left';
                 ctx.fillText(spineText, x + engOffX, engOffY);
 
-                // Separator (own size, English color)
                 if (sepChar) {
                     ctx.font = `400 ${sepFontSize}px ${spineEngFont}`;
                     ctx.fillText(sepChar, x + engTw + gapPx, 0);
                 }
 
-                // Draw Hebrew (with per-language offset)
                 ctx.globalAlpha = spineHebOpacity;
                 ctx.fillStyle = spineHebColor;
                 ctx.font = `${spineHebItalic}${spineHebWeight} ${spineHebSize}px ${spineHebFont}`;
@@ -305,6 +313,13 @@ class CoverCanvas {
                 ctx.fillText(spineHebrew, x + engTw + sepTw + hebOffX, hebOffY);
                 ctx.direction = 'ltr';
                 ctx.globalAlpha = 1;
+
+                this._spineLayout = {
+                    spineCX, spineCY, spineX, spineW, topTrim, bottomTrim,
+                    spineOffX, spineOffY,
+                    eng: { off: engOffY },
+                    heb: { off: hebOffY },
+                };
             } else if (spineText) {
                 ctx.globalAlpha = spineEngOpacity;
                 ctx.fillStyle = spineEngColor;
@@ -312,6 +327,11 @@ class CoverCanvas {
                 ctx.textAlign = 'center';
                 ctx.fillText(spineText, engOffX, engOffY);
                 ctx.globalAlpha = 1;
+                this._spineLayout = {
+                    spineCX, spineCY, spineX, spineW, topTrim, bottomTrim,
+                    spineOffX, spineOffY,
+                    eng: { off: engOffY },
+                };
             } else if (spineHebrew) {
                 ctx.globalAlpha = spineHebOpacity;
                 ctx.fillStyle = spineHebColor;
@@ -321,6 +341,13 @@ class CoverCanvas {
                 ctx.fillText(spineHebrew, hebOffX, hebOffY);
                 ctx.direction = 'ltr';
                 ctx.globalAlpha = 1;
+                this._spineLayout = {
+                    spineCX, spineCY, spineX, spineW, topTrim, bottomTrim,
+                    spineOffX, spineOffY,
+                    heb: { off: hebOffY },
+                };
+            } else {
+                this._spineLayout = null;
             }
 
             ctx.restore();
@@ -380,10 +407,12 @@ class CoverCanvas {
             }
         }
 
-        // ─── Freeform Elements (non-fade) ────────────────────────
+        // ─── Freeform text draws above form text ──────────────────
         if (this.elements && this.elements.length > 0) {
-            const nonFades = this.elements.filter(e => e.type !== 'fade').sort((a, b) => a.zIndex - b.zIndex);
-            for (const el of nonFades) {
+            const aboveText = this.elements
+                .filter(e => e.type === 'text')
+                .sort((a, b) => a.zIndex - b.zIndex);
+            for (const el of aboveText) {
                 if (!el.visible) continue;
                 this.drawElement(ctx, el);
             }
@@ -567,6 +596,25 @@ class CoverCanvas {
         if (filters.length > 0) ctx.filter = filters.join(' ');
 
         const img = el._imgObj;
+
+        // Edge-extend wrap effect: before drawing the main image, stretch the
+        // image's edge pixels to fill the spread area outside the element bounds.
+        // This lets a front-cover image "bleed" across the spine + back without
+        // actually distorting the cover's content.
+        if (el.extendEdges && this.spread) {
+            const spreadW = this.spread.spread_width * this.dpi;
+            const spreadH = this.spread.spread_height * this.dpi;
+            if (x > 0)              ctx.drawImage(img, 0,              0, 1, img.height, 0,     y, x,              h);                 // left strip
+            if (x + w < spreadW)    ctx.drawImage(img, img.width - 1,  0, 1, img.height, x + w, y, spreadW - x - w, h);                // right strip
+            if (y > 0)              ctx.drawImage(img, 0,              0, img.width, 1, x,     0, w,               y);                 // top strip
+            if (y + h < spreadH)    ctx.drawImage(img, 0, img.height - 1, img.width, 1, x, y + h, w,               spreadH - y - h);   // bottom strip
+            // Corners: use the corner pixel stretched across the corner block
+            if (x > 0 && y > 0)                         ctx.drawImage(img, 0,             0,              1, 1, 0,     0,     x,               y);                 // TL
+            if (x + w < spreadW && y > 0)               ctx.drawImage(img, img.width - 1, 0,              1, 1, x + w, 0,     spreadW - x - w, y);                 // TR
+            if (x > 0 && y + h < spreadH)               ctx.drawImage(img, 0,             img.height - 1, 1, 1, 0,     y + h, x,               spreadH - y - h);   // BL
+            if (x + w < spreadW && y + h < spreadH)     ctx.drawImage(img, img.width - 1, img.height - 1, 1, 1, x + w, y + h, spreadW - x - w, spreadH - y - h);   // BR
+        }
+
         if (el.fit === 'fill') {
             ctx.drawImage(img, x, y, w, h);
         } else if (el.fit === 'contain') {
@@ -1018,6 +1066,64 @@ class CoverCanvas {
             ctx.rotate(-Math.PI / 2);
             ctx.fillText('SPINE', 0, -4);
             ctx.restore();
+        }
+
+        // ─── Spine alignment markers (cross-script centering aid) ──────────
+        // Cyan vertical = true geometric center of the spine (where text *should* land
+        // when all 6 offsets are 0). Orange vertical = effective text center after
+        // offsets are applied (matches what spineCX + spineOffY gives the renderer).
+        // The horizontal ticks show each language's optical baseline so the user can
+        // see when Hebrew and English are vertically aligned in spine-reading order.
+        if (spineW > 6) {
+            const spineCenterX = spineX + spineW / 2;
+            const spineCenterY = topTrim + trimH / 2;
+            // True center
+            ctx.strokeStyle = 'rgba(0,220,220,0.55)';
+            ctx.lineWidth = 0.4;
+            ctx.setLineDash([2, 3]);
+            ctx.beginPath();
+            ctx.moveTo(spineCenterX, topTrim); ctx.lineTo(spineCenterX, bottomTrim);
+            ctx.stroke();
+            // Effective center (after offsets) — only if non-zero so the lines don't blur together when nothing is off
+            const layout = this._spineLayout;
+            if (layout && (layout.spineOffY !== 0 || layout.spineOffX !== 0)) {
+                ctx.strokeStyle = 'rgba(255,165,0,0.7)';
+                ctx.beginPath();
+                ctx.moveTo(spineCenterX + layout.spineOffY, topTrim);
+                ctx.lineTo(spineCenterX + layout.spineOffY, bottomTrim);
+                ctx.stroke();
+            }
+            ctx.setLineDash([]);
+
+            // Per-language horizontal baselines (only when both English+Hebrew render).
+            // After c.rotate(-π/2) on the spine, "y on spine" maps to world-X. So a
+            // horizontal tick across the spine at world-X = spineCX + spineOffY + (engBaseY+engOff)
+            // shows where the English block's optical center sits.
+            if (layout && layout.eng && layout.heb) {
+                const engX = spineCenterX + layout.spineOffY + layout.eng.off;
+                const hebX = spineCenterX + layout.spineOffY + layout.heb.off;
+                const tickHalf = Math.min(spineW * 0.45, 30);
+                // English tick (cyan)
+                ctx.strokeStyle = 'rgba(0,220,220,0.85)';
+                ctx.lineWidth = 0.6;
+                ctx.beginPath();
+                ctx.moveTo(engX, spineCenterY - tickHalf); ctx.lineTo(engX, spineCenterY + tickHalf);
+                ctx.stroke();
+                // Hebrew tick (yellow)
+                ctx.strokeStyle = 'rgba(255,210,40,0.85)';
+                ctx.beginPath();
+                ctx.moveTo(hebX, spineCenterY - tickHalf); ctx.lineTo(hebX, spineCenterY + tickHalf);
+                ctx.stroke();
+                // If they differ visibly, label the gap
+                const gap = hebX - engX;
+                if (Math.abs(gap) > 0.5) {
+                    ctx.fillStyle = 'rgba(255,210,40,0.9)';
+                    ctx.font = '5px Inter, sans-serif';
+                    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+                    const gapPt = (gap / this.dpi * 72).toFixed(1);
+                    ctx.fillText(`Δ ${gapPt}pt`, (engX + hebX) / 2, spineCenterY + tickHalf + 2);
+                }
+            }
         }
 
         // Spine text safety zone (1/8" = 0.125" each side)
