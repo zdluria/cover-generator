@@ -218,6 +218,11 @@
             </div>
             <div id="element-props" class="element-props" hidden>
                 <span class="prop-name" id="prop-el-name">—</span>
+                <div class="prop-group" id="prop-text-group" hidden>
+                    <label>Text</label>
+                    <input type="text" id="prop-text" class="prop-input" style="min-width:160px" placeholder="Element text">
+                    <input type="color" id="prop-text-color" class="input-color-sm" title="Text color">
+                </div>
                 <div class="prop-group">
                     <label>X</label>
                     <input type="number" id="prop-x" class="prop-input prop-input-sm" step="0.01">
@@ -453,6 +458,11 @@
                             <input type="range" id="spine-opacity" class="spacing-slider" min="0" max="100" value="100" title="English text opacity" style="max-width:60px">
                             <span class="spacing-val">100</span>
                         </div>
+                        <div class="font-controls">
+                            <label class="field-label-sm">Letter spacing</label>
+                            <input type="range" id="spine-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="0" title="Tracking between English glyphs (pt)">
+                            <span class="spacing-val">0</span>
+                        </div>
                     </div>
                     <div class="field">
                         <div class="field-label-row">
@@ -481,6 +491,11 @@
                             <label class="field-label-sm" style="margin-left:auto">Opacity</label>
                             <input type="range" id="spine-hebrew-opacity" class="spacing-slider" min="0" max="100" value="100" title="Hebrew text opacity" style="max-width:60px">
                             <span class="spacing-val">100</span>
+                        </div>
+                        <div class="font-controls">
+                            <label class="field-label-sm">Letter spacing</label>
+                            <input type="range" id="spine-hebrew-letterspacing" class="spacing-slider" min="0" max="20" step="0.1" value="0" title="Tracking between Hebrew glyphs (pt)">
+                            <span class="spacing-val">0</span>
                         </div>
                     </div>
                     <div class="field">
@@ -674,6 +689,80 @@ Set in elegant typography with generous margins for reflection, this edition hon
                     </div>
                 </section>
 
+                <!-- Spread Images (wrap / spine / no-spine wrap) -->
+                <!-- These slots are placed via the "Add Image" + placement-modal flow,
+                     not direct uploads. The panels appear once a slot has an image set, so
+                     existing projects with wrap/spine images get re-editable controls on load. -->
+                <section class="settings-group" id="spread-images-section" hidden>
+                    <h3 class="group-title">Spread Images</h3>
+
+                    <!-- Full Wrap slot -->
+                    <div class="slot-block" id="wrap-slot-block" hidden>
+                        <div class="field-label-row">
+                            <span class="field-label">Full Wrap (with spine)</span>
+                            <div style="display:flex;gap:6px">
+                                <button class="btn btn-ghost btn-sm" id="wrap-image-edit" title="Re-open the cropper to adjust crop & color">Edit</button>
+                                <button class="btn btn-ghost btn-sm" id="wrap-image-clear" title="Remove this image">Clear</button>
+                            </div>
+                        </div>
+                        <div id="wrap-slot-adj" class="slot-adjustments">
+                            <div class="slot-adj-row"><label>Zoom</label><input type="range" data-slot="wrap" data-prop="imageZoom" min="0.5" max="3" step="0.05" value="1"><span>1</span></div>
+                            <div class="slot-adj-row"><label>Pan X</label><input type="range" data-slot="wrap" data-prop="panX" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Pan Y</label><input type="range" data-slot="wrap" data-prop="panY" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Brightness</label><input type="range" data-slot="wrap" data-prop="brightness" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Contrast</label><input type="range" data-slot="wrap" data-prop="contrast" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Saturation</label><input type="range" data-slot="wrap" data-prop="saturate" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Shadows</label><input type="range" data-slot="wrap" data-prop="shadows" min="-100" max="100" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Black Point</label><input type="range" data-slot="wrap" data-prop="blackPoint" min="0" max="100" value="0"><span>0</span></div>
+                            <button class="btn btn-ghost btn-sm slot-adj-reset" data-slot="wrap">Reset</button>
+                        </div>
+                    </div>
+
+                    <!-- Full Wrap without spine slot -->
+                    <div class="slot-block" id="wrap_no_spine-slot-block" hidden>
+                        <div class="field-label-row">
+                            <span class="field-label">Full Wrap (no spine)</span>
+                            <div style="display:flex;gap:6px">
+                                <button class="btn btn-ghost btn-sm" id="wrap_no_spine-image-edit" title="Re-open the cropper to adjust crop & color">Edit</button>
+                                <button class="btn btn-ghost btn-sm" id="wrap_no_spine-image-clear" title="Remove this image">Clear</button>
+                            </div>
+                        </div>
+                        <div id="wrap_no_spine-slot-adj" class="slot-adjustments">
+                            <div class="slot-adj-row"><label>Zoom</label><input type="range" data-slot="wrap_no_spine" data-prop="imageZoom" min="0.5" max="3" step="0.05" value="1"><span>1</span></div>
+                            <div class="slot-adj-row"><label>Pan X</label><input type="range" data-slot="wrap_no_spine" data-prop="panX" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Pan Y</label><input type="range" data-slot="wrap_no_spine" data-prop="panY" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Brightness</label><input type="range" data-slot="wrap_no_spine" data-prop="brightness" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Contrast</label><input type="range" data-slot="wrap_no_spine" data-prop="contrast" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Saturation</label><input type="range" data-slot="wrap_no_spine" data-prop="saturate" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Shadows</label><input type="range" data-slot="wrap_no_spine" data-prop="shadows" min="-100" max="100" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Black Point</label><input type="range" data-slot="wrap_no_spine" data-prop="blackPoint" min="0" max="100" value="0"><span>0</span></div>
+                            <button class="btn btn-ghost btn-sm slot-adj-reset" data-slot="wrap_no_spine">Reset</button>
+                        </div>
+                    </div>
+
+                    <!-- Spine slot -->
+                    <div class="slot-block" id="spine-slot-block" hidden>
+                        <div class="field-label-row">
+                            <span class="field-label">Spine Image</span>
+                            <div style="display:flex;gap:6px">
+                                <button class="btn btn-ghost btn-sm" id="spine-image-edit" title="Re-open the cropper to adjust crop & color">Edit</button>
+                                <button class="btn btn-ghost btn-sm" id="spine-image-clear" title="Remove this image">Clear</button>
+                            </div>
+                        </div>
+                        <div id="spine-slot-adj" class="slot-adjustments">
+                            <div class="slot-adj-row"><label>Zoom</label><input type="range" data-slot="spine" data-prop="imageZoom" min="0.5" max="3" step="0.05" value="1"><span>1</span></div>
+                            <div class="slot-adj-row"><label>Pan X</label><input type="range" data-slot="spine" data-prop="panX" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Pan Y</label><input type="range" data-slot="spine" data-prop="panY" min="-500" max="500" step="1" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Brightness</label><input type="range" data-slot="spine" data-prop="brightness" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Contrast</label><input type="range" data-slot="spine" data-prop="contrast" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Saturation</label><input type="range" data-slot="spine" data-prop="saturate" min="0" max="200" value="100"><span>100</span></div>
+                            <div class="slot-adj-row"><label>Shadows</label><input type="range" data-slot="spine" data-prop="shadows" min="-100" max="100" value="0"><span>0</span></div>
+                            <div class="slot-adj-row"><label>Black Point</label><input type="range" data-slot="spine" data-prop="blackPoint" min="0" max="100" value="0"><span>0</span></div>
+                            <button class="btn btn-ghost btn-sm slot-adj-reset" data-slot="spine">Reset</button>
+                        </div>
+                    </div>
+                </section>
+
                 <!-- Shopify -->
                 <section class="settings-group">
                     <h3 class="group-title">
@@ -706,6 +795,27 @@ Set in elegant typography with generous margins for reflection, this edition hon
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6z" stroke="currentColor" stroke-width="2"/><path d="M14 2v6h6M12 18v-6M9 15l3 3 3-3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
                         Generate Cover PDF
                     </button>
+                    <button id="btn-preview-print" class="btn btn-secondary btn-full" title="Render the print-bound PDF and show it as an image so you can check layout before downloading">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2"/></svg>
+                        Preview Print
+                    </button>
+                    <button id="btn-soft-proof" class="btn btn-secondary btn-full" title="Simulate what the actual CMYK print will look like by round-tripping through the GRACoL US-coated press profile. Shows colors compressed to the printable gamut.">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><circle cx="9" cy="12" r="6" stroke="currentColor" stroke-width="2"/><circle cx="15" cy="12" r="6" stroke="currentColor" stroke-width="2"/></svg>
+                        Soft-Proof Print (CMYK simulation)
+                    </button>
+                    <button id="btn-export-flat-pdf" class="btn btn-secondary btn-full" title="Render the entire cover to a single raster at print DPI, then wrap in a PDF. No vector text or layered content — bypasses Lulu's per-glyph reprocessing.">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="2" stroke="currentColor" stroke-width="2"/><path d="M3 9h18M9 3v18" stroke="currentColor" stroke-width="2"/></svg>
+                        Export Flat PDF (rasterized)
+                    </button>
+                    <label class="checkbox-field" style="margin-top:4px" title="600 DPI + lossless PNG inside the PDF. Preserves brush strokes and fine texture detail. Much larger file (~50–80 MB). Use for fine-art covers where any JPEG softening would be visible.">
+                        <input type="checkbox" id="opt-fine-art-quality">
+                        <span>Fine Art quality (600 DPI, lossless)</span>
+                    </label>
+                    <div class="font-controls" style="gap:6px;margin-top:4px">
+                        <label class="field-label-sm">Flat image:</label>
+                        <button id="btn-export-flat-png" class="btn btn-ghost btn-sm" type="button" title="Export full cover as 300 DPI sRGB PNG (or 600 DPI when Fine Art is checked)">PNG</button>
+                        <button id="btn-export-flat-tiff" class="btn btn-ghost btn-sm" type="button" title="Export full cover as 300 DPI sRGB TIFF (LZW). Honors Fine Art for 600 DPI.">TIFF (sRGB)</button>
+                    </div>
                     <div id="generate-status" class="status-message" hidden></div>
                 </section>
             </div>
@@ -756,6 +866,24 @@ Set in elegant typography with generous margins for reflection, this edition hon
                 <button class="btn btn-ghost" data-placement="spine">Spine</button>
                 <button class="btn btn-ghost" data-placement="wrap">Full Wrap</button>
                 <button class="btn btn-ghost" data-placement="wrap-extend" title="Image sits on the front cover; spine and back are filled by stretching the image's edge pixels outward">Front + Edge-Extend Wrap</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Print Preview Modal (rasterized PDF for CMYK soft-proofing) -->
+    <div id="preview-print-modal" class="modal" hidden>
+        <div class="modal-backdrop"></div>
+        <div class="modal-content" style="max-width:95vw;max-height:95vh;display:flex;flex-direction:column">
+            <div class="modal-header">
+                <h3>Print Preview <span id="preview-print-spread-info" style="font-weight:normal;font-size:11px;opacity:0.7;margin-left:8px"></span></h3>
+                <div style="display:flex;gap:8px;align-items:center">
+                    <a id="preview-print-download" class="btn btn-ghost btn-sm" href="#" download title="Download the PDF that produced this preview">Download PDF</a>
+                    <button class="modal-close" id="preview-print-close">&times;</button>
+                </div>
+            </div>
+            <div class="modal-body" style="flex:1;overflow:auto;padding:0;background:#1a1a1a;display:flex;align-items:center;justify-content:center;min-height:0">
+                <div id="preview-print-loading" class="status-message loading" style="margin:32px">Generating print preview…</div>
+                <img id="preview-print-image" hidden style="max-width:100%;max-height:100%;object-fit:contain;box-shadow:0 4px 24px rgba(0,0,0,0.5)">
             </div>
         </div>
     </div>

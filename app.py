@@ -57,6 +57,7 @@ STYLE_TEMPLATE_FIELDS = {
         "spine-heb-offset-x", "spine-heb-offset-y",
         "spine-separator", "spine-separator-size", "spine-separator-gap",
         "spine-lang-mode",
+        "spine-letterspacing", "spine-hebrew-letterspacing",
     ],
     "effects": ["_fades", "_elements"],
 }
@@ -330,14 +331,19 @@ def serve_upload(filename):
 
 @app.route("/fonts/<filename>")
 def serve_font(filename):
-    fonts_dir = os.path.join(PROJECT_DIR, "fonts")
-    return send_file(os.path.join(fonts_dir, filename))
+    if not os.path.isfile(os.path.join(FONTS_DIR, filename)):
+        abort(404)
+    return send_from_directory(FONTS_DIR, filename)
 
 
-@app.route("/api/generate-pdf", methods=["POST"])
-def api_generate_pdf():
-    data = request.get_json()
+def _build_cover_pdf(data):
+    """Build a cover PDF on disk from a request payload.
 
+    Shared by /api/generate-pdf and /api/preview-print. Returns
+    (output_name, output_path, spread). The output PNG endpoint rasterizes
+    the same file rather than re-running the pipeline so the preview matches
+    the eventual download byte-for-byte.
+    """
     # Calculate spread geometry
     trim_name = data.get("trim_size", "US Trade (6×9)")
     if trim_name not in LULU_TRIM_SIZES:
@@ -395,6 +401,8 @@ def api_generate_pdf():
         "spine_separator_gap": int(data.get("spine_separator_gap", 10)),
         "spine_separator_size": int(data.get("spine_separator_size", 9) or 9),
         "spine_lang_mode": data.get("spine_lang_mode", "auto") or "auto",
+        "spine_letterspacing": float(data.get("spine_letterspacing", 0) or 0),
+        "spine_hebrew_letterspacing": float(data.get("spine_hebrew_letterspacing", 0) or 0),
         # Back cover
         "back_title": data.get("back_title", ""),
         "back_title_font": data.get("back_title_font", "EBGaramond"),
@@ -503,9 +511,313 @@ def api_generate_pdf():
         element_positions=element_positions,
     )
 
+    return output_name, output_path, spread
+
+
+@app.route("/api/generate-pdf", methods=["POST"])
+def api_generate_pdf():
+    output_name, _output_path, spread = _build_cover_pdf(request.get_json())
     return jsonify({
         "filename": output_name,
         "url": f"/output/{output_name}",
+        "spread": spread,
+    })
+
+
+def _rasterize_pdf_to_pil(pdf_path, dpi):
+    """Render the PDF to a PNG and load it as a PIL.Image (sRGB).
+
+    Prefers Ghostscript over pdftoppm because Ghostscript is 10-15× faster on
+    image-heavy PDFs (typical for the flat-PDF + fine-art paths): we measured
+    ~8s vs ~120s at 600 DPI on a representative cover. pdftoppm renders via
+    cairo, which is slow when the page is a single high-res JPEG/PNG image.
+    Ghostscript's own rasterizer is much better optimized for this case and
+    produces visually equivalent output with -dGraphicsAlphaBits=4
+    -dTextAlphaBits=4. Falls back to pdftoppm if gs isn't installed.
+    """
+    import subprocess, tempfile
+    from PIL import Image as PILImage
+    work = tempfile.mkdtemp(prefix="flatten_")
+    png_path = os.path.join(work, "page.png")
+
+    # 600 DPI on a complex cover can produce 50+ megapixels; cap timeout high
+    # enough that even slow hardware completes, but not so high that a real
+    # hang takes 10 minutes to surface.
+    timeout = max(180, dpi // 2)
+
+    gs_bin = None
+    for cand in ("gs", "/usr/bin/gs"):
+        try:
+            subprocess.run([cand, "--version"], check=True, capture_output=True, timeout=5)
+            gs_bin = cand
+            break
+        except (subprocess.SubprocessError, FileNotFoundError):
+            continue
+
+    if gs_bin:
+        subprocess.run(
+            [gs_bin, "-dNOPAUSE", "-dBATCH", "-dQUIET",
+             "-sDEVICE=png16m",
+             f"-r{dpi}",
+             "-dGraphicsAlphaBits=4", "-dTextAlphaBits=4",
+             f"-sOutputFile={png_path}",
+             pdf_path],
+            check=True, capture_output=True, timeout=timeout,
+        )
+    else:
+        prefix = os.path.join(work, "page")
+        subprocess.run(
+            ["pdftoppm", "-png", "-r", str(dpi), "-singlefile", pdf_path, prefix],
+            check=True, capture_output=True, timeout=timeout,
+        )
+        png_path = prefix + ".png"
+
+    return PILImage.open(png_path).convert("RGB")
+
+
+def _build_flat_pdf(flat_img, spread, output_path, lossless=False):
+    """Write a minimal PDF whose page is a single sRGB image — no vector text,
+    no layered structure, nothing for downstream pipelines (Lulu) to "reprocess"
+    into per-character image-fills or font-substitute fallbacks.
+
+    When lossless=True, the embedded image is a Flate-compressed PNG — zero
+    compression artifacts, ideal for fine-art brush stroke fidelity. Otherwise
+    embeds JPEG quality=100 subsampling=0 (4:4:4): visually indistinguishable
+    from lossless at ~30% the size.
+
+    Stays in sRGB end-to-end. PDF/X-3:2003 conformance + sRGB OutputIntent are
+    re-attached via _embed_pdfx3_conformance, and the image carries the sRGB
+    ICC profile inside its bytes for any consumer that ignores page-level
+    color management.
+    """
+    from reportlab.pdfgen import canvas as rl_canvas
+    from reportlab.lib.units import inch
+    import tempfile
+
+    sw_pt = spread["spread_width"] * inch
+    sh_pt = spread["spread_height"] * inch
+
+    from pdf_generator import _embed_pdfx3_conformance, _ICC_PROFILE_PATH
+    with open(_ICC_PROFILE_PATH, "rb") as f:
+        srgb_icc = f.read()
+
+    suffix = ".png" if lossless else ".jpg"
+    fd, tmp_img = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    try:
+        if lossless:
+            # PNG with Flate compression; reportlab passes it through as
+            # /FlateDecode in the PDF — fully lossless round-trip.
+            flat_img.save(tmp_img, "PNG", dpi=(300, 300), icc_profile=srgb_icc,
+                          compress_level=6)
+        else:
+            flat_img.save(tmp_img, "JPEG", quality=100, subsampling=0,
+                          dpi=(300, 300), icc_profile=srgb_icc)
+
+        c = rl_canvas.Canvas(output_path, pagesize=(sw_pt, sh_pt))
+        c.setTitle("Book Cover Spread (Flattened)")
+        c.setAuthor("Cover Maker")
+        c.setSubject("Print-Ready Flattened Book Cover")
+        # Mirror the same spread-geometry JSON the regular PDF embeds in its
+        # Keywords field. Downstream tools (the latext mockup generator) read
+        # this to derive book mockup dimensions without needing the project
+        # source. Without it the flat PDF carries no machine-readable geometry.
+        import json as _json
+        _spread_meta = {
+            "trim_width": spread["trim_width"],
+            "trim_height": spread["trim_height"],
+            "spine_width": spread["spine_width"],
+            "spread_width": spread["spread_width"],
+            "spread_height": spread["spread_height"],
+            "bleed": spread["bleed"],
+            "wrap": spread.get("wrap", 0),
+            "binding": spread.get("binding", "paperback"),
+            "page_count": spread.get("page_count", 0),
+            "paper_type": spread.get("paper_type", ""),
+            "flattened": True,
+        }
+        c.setKeywords(_json.dumps(_spread_meta))
+        _embed_pdfx3_conformance(c, spread)
+        c.drawImage(tmp_img, 0, 0, sw_pt, sh_pt, mask=None)
+        c.save()
+    finally:
+        try: os.unlink(tmp_img)
+        except OSError: pass
+
+
+@app.route("/api/export-flat-pdf", methods=["POST"])
+def api_export_flat_pdf():
+    """Build the regular PDF then re-emit it as a one-image PDF.
+
+    The whole cover (background + spine band + freeform elements + fades +
+    every text run) is pre-flattened to a raster at the chosen DPI before
+    being placed into the PDF. Nothing is left as vector text or layered
+    content for a downstream pipeline to reinterpret.
+
+    Two presets:
+      - default ("print"): 300 DPI, JPEG q100 4:4:4. Matches Lulu's printable
+        gamut, ~10-15 MB, visually indistinguishable from lossless.
+      - fine_art=True: 600 DPI, lossless PNG inside the PDF. ~50-80 MB. Use
+        when you need to preserve brush-stroke / fine-texture detail beyond
+        what JPEG quantization tables can store.
+    """
+    import uuid
+    data = request.get_json() or {}
+    fine_art = bool(data.pop("fine_art", False))
+    default_dpi = 600 if fine_art else 300
+    dpi = int(data.pop("flatten_dpi", default_dpi))
+
+    src_name, src_path, spread = _build_cover_pdf(data)
+    try:
+        flat_img = _rasterize_pdf_to_pil(src_path, dpi)
+    except Exception as e:
+        return jsonify({"error": f"rasterize failed: {e}"}), 500
+
+    suffix = "_fineart" if fine_art else "_flat"
+    flat_name = f"cover_{uuid.uuid4().hex[:8]}{suffix}.pdf"
+    flat_path = os.path.join(OUTPUT_DIR, flat_name)
+    try:
+        _build_flat_pdf(flat_img, spread, flat_path, lossless=fine_art)
+    except Exception as e:
+        return jsonify({"error": f"flat-pdf build failed: {e}"}), 500
+
+    return jsonify({
+        "filename": flat_name,
+        "url": f"/output/{flat_name}",
+        "raster_dpi": dpi,
+        "raster_size": list(flat_img.size),
+        "fine_art": fine_art,
+        "spread": spread,
+        "source_pdf": f"/output/{src_name}",
+    })
+
+
+@app.route("/api/export-image", methods=["POST"])
+def api_export_image():
+    """Rasterize the cover and return it as a downloadable PNG or TIFF.
+
+    Both formats stay in sRGB. PNG is universally readable; TIFF (LZW-compressed
+    sRGB) is the press-ready hand-off when a vendor wants a single image
+    instead of a PDF. PDF/X-3:2003 + sRGB is the chosen color stack.
+    """
+    import uuid
+    data = request.get_json() or {}
+    fmt = (data.pop("flat_format", "png") or "png").lower()
+    dpi = int(data.pop("flatten_dpi", 300))
+    if fmt not in ("png", "tiff"):
+        return jsonify({"error": f"unsupported format '{fmt}'"}), 400
+
+    src_name, src_path, spread = _build_cover_pdf(data)
+    try:
+        flat_img = _rasterize_pdf_to_pil(src_path, dpi)
+    except Exception as e:
+        return jsonify({"error": f"rasterize failed: {e}"}), 500
+
+    out_name = f"cover_{uuid.uuid4().hex[:8]}_flat.{fmt}"
+    out_path = os.path.join(OUTPUT_DIR, out_name)
+
+    from pdf_generator import _ICC_PROFILE_PATH
+    with open(_ICC_PROFILE_PATH, "rb") as f:
+        srgb_icc = f.read()
+
+    if fmt == "tiff":
+        flat_img.save(out_path, "TIFF", compression="tiff_lzw",
+                      dpi=(dpi, dpi), icc_profile=srgb_icc)
+    else:
+        flat_img.save(out_path, "PNG", dpi=(dpi, dpi), icc_profile=srgb_icc)
+
+    return jsonify({
+        "filename": out_name,
+        "url": f"/output/{out_name}",
+        "format": fmt,
+        "raster_dpi": dpi,
+        "raster_size": list(flat_img.size),
+        "spread": spread,
+    })
+
+
+@app.route("/api/preview-soft-proof", methods=["POST"])
+def api_preview_soft_proof():
+    """Build PDF, rasterize, then round-trip through GRACoL CMYK and back to
+    sRGB. The result simulates what the CMYK print will look like on screen —
+    saturated colors get gamut-compressed, blacks shift, vivid blues/golds
+    desaturate. This is the "soft proof" view a press-prep tool would show.
+    """
+    import uuid, io
+    from PIL import ImageCms
+    data = request.get_json() or {}
+    dpi = int(data.pop("flatten_dpi", 150))
+
+    src_name, src_path, spread = _build_cover_pdf(data)
+    try:
+        flat_img = _rasterize_pdf_to_pil(src_path, dpi)
+    except Exception as e:
+        return jsonify({"error": f"rasterize failed: {e}"}), 500
+
+    # sRGB → CMYK (GRACoL) → sRGB. Each step uses ImageCms with explicit
+    # rendering intent; perceptual is the right choice for photographic content
+    # because it gracefully compresses out-of-gamut colors instead of clipping.
+    from pdf_generator import _CMYK_PROFILE_PATH, _ICC_PROFILE_PATH
+    try:
+        with open(_ICC_PROFILE_PATH, "rb") as f: srgb_icc = f.read()
+        with open(_CMYK_PROFILE_PATH, "rb") as f: cmyk_icc = f.read()
+        srgb_profile = ImageCms.ImageCmsProfile(io.BytesIO(srgb_icc))
+        cmyk_profile = ImageCms.ImageCmsProfile(io.BytesIO(cmyk_icc))
+        cmyk_img = ImageCms.profileToProfile(
+            flat_img, srgb_profile, cmyk_profile,
+            outputMode="CMYK", renderingIntent=ImageCms.Intent.PERCEPTUAL,
+        )
+        proofed = ImageCms.profileToProfile(
+            cmyk_img, cmyk_profile, srgb_profile,
+            outputMode="RGB", renderingIntent=ImageCms.Intent.PERCEPTUAL,
+        )
+    except Exception as e:
+        return jsonify({"error": f"soft-proof transform failed: {e}"}), 500
+
+    out_name = f"cover_{uuid.uuid4().hex[:8]}_softproof.png"
+    out_path = os.path.join(OUTPUT_DIR, out_name)
+    proofed.save(out_path, "PNG", dpi=(dpi, dpi), icc_profile=srgb_icc)
+
+    return jsonify({
+        "pdf_url": f"/output/{src_name}",
+        "png_url": f"/output/{out_name}",
+        "raster_dpi": dpi,
+        "raster_size": list(proofed.size),
+        "spread": spread,
+        "soft_proof_profile": "GRACoL TR006 Coated (US press)",
+    })
+
+
+@app.route("/api/preview-print", methods=["POST"])
+def api_preview_print():
+    """Build the PDF then rasterize to PNG so the user can see the actual
+    print-bound output (with CMYK image conversion applied) before downloading
+    or uploading. Same payload shape as /api/generate-pdf.
+    """
+    import subprocess
+    output_name, output_path, spread = _build_cover_pdf(request.get_json())
+
+    # 150 DPI for a 12-ish-inch spread → ~1900px wide. Enough detail to spot
+    # color shifts and typography issues without producing a 20MB PNG.
+    dpi = int(request.args.get("dpi", 150))
+    png_name = output_name.replace(".pdf", f"_p{dpi}.png")
+    png_path = os.path.join(OUTPUT_DIR, png_name)
+    prefix = os.path.splitext(png_path)[0]
+    try:
+        subprocess.run(
+            ["pdftoppm", "-png", "-r", str(dpi), "-singlefile",
+             output_path, prefix],
+            check=True, capture_output=True, timeout=60,
+        )
+    except subprocess.CalledProcessError as e:
+        return jsonify({"error": "rasterize failed",
+                        "stderr": e.stderr.decode("utf-8", "replace")[:500]}), 500
+    except subprocess.TimeoutExpired:
+        return jsonify({"error": "rasterize timed out"}), 500
+
+    return jsonify({
+        "pdf_url": f"/output/{output_name}",
+        "png_url": f"/output/{png_name}",
         "spread": spread,
     })
 

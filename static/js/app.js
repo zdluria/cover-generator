@@ -132,6 +132,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         propSnapGroup.hidden = !isImage;
         imageAdjPanel.hidden = !isImage;
 
+        // Show inline text/color editor only when a text element is selected.
+        // This is the "re-edit text after click-out" affordance — select the
+        // text box again and you can change its content right from the bar.
+        const isText = el.type === 'text';
+        const textGroup = document.getElementById('prop-text-group');
+        if (textGroup) {
+            textGroup.hidden = !isText;
+            if (isText) {
+                document.getElementById('prop-text').value = el.text || '';
+                document.getElementById('prop-text-color').value = el.color || '#000000';
+            }
+        }
+
         if (isImage) {
             adjBrightness.value = el.brightness != null ? el.brightness : 100;
             adjContrast.value = el.contrast != null ? el.contrast : 100;
@@ -164,12 +177,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     propDelete.addEventListener('click', () => {
         const el = interaction.selectedElement;
         if (!el) return;
-        // Check freeform elements
-        const idx = canvas.elements.indexOf(el);
-        if (idx !== -1) canvas.elements.splice(idx, 1);
-        // For form elements, hide by removing from formElements
-        const fIdx = canvas.formElements.indexOf(el);
-        if (fIdx !== -1) canvas.formElements.splice(fIdx, 1);
+        deleteElement(el);
         interaction.selectedElement = null;
         showElementProps(null);
         canvas.draw();
@@ -223,6 +231,31 @@ document.addEventListener('DOMContentLoaded', async () => {
         showElementProps(el);
         canvas.draw();
     });
+
+    // ─── Inline text/color editing (props bar) ─────────────────────
+    // Lets the user re-edit text content + color after the box has been
+    // clicked off and re-selected. Without this, once a text element was
+    // deselected there was no way to change its content again from the UI.
+    const propTextInput = document.getElementById('prop-text');
+    const propTextColor = document.getElementById('prop-text-color');
+    if (propTextInput) {
+        propTextInput.addEventListener('input', () => {
+            const el = interaction.selectedElement;
+            if (!el || el.type !== 'text') return;
+            el.text = propTextInput.value;
+            canvas.draw();
+            scheduleAutoSave();
+        });
+    }
+    if (propTextColor) {
+        propTextColor.addEventListener('input', () => {
+            const el = interaction.selectedElement;
+            if (!el || el.type !== 'text') return;
+            el.color = propTextColor.value;
+            canvas.draw();
+            scheduleAutoSave();
+        });
+    }
 
     // ─── Layer Controls ────────────────────────────────────────────
     // Peer scope = same type, so images shuffle among images (stay below text)
@@ -399,9 +432,29 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ─── Form Element Position Cache (preserves drag overrides) ─────
     const formElementPositions = {};
 
+    // Removes an element from whichever underlying array holds it (formElements
+    // are the layout-driven texts; canvas.elements are freeform). Used by both
+    // the props-bar X button and the keyboard Delete handler so they stay in
+    // sync.
+    function deleteElement(el) {
+        if (!el) return;
+        const fIdx = canvas.formElements.indexOf(el);
+        if (fIdx !== -1) canvas.formElements.splice(fIdx, 1);
+        const eIdx = canvas.elements.indexOf(el);
+        if (eIdx !== -1) canvas.elements.splice(eIdx, 1);
+        // Also drop any fade-list bookkeeping
+        const faIdx = fadeElements.indexOf(el);
+        if (faIdx !== -1) fadeElements.splice(faIdx, 1);
+    }
+
     // Set up freeform canvas interaction
     const interaction = new InteractionManager(document.getElementById('cover-canvas'), {
         getElements: () => [...canvas.formElements, ...canvas.elements],
+        onDelete: (el) => {
+            deleteElement(el);
+            canvas.draw();
+            scheduleAutoSave();
+        },
         getSpread: () => currentSpread,
         getDpi: () => canvas.dpi,
         getZoom: () => canvas.zoom,
@@ -457,7 +510,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             width: trimW * 0.6,
             height: 0.5,
             fontSize: 18,
-            color: '#d4af37',
+            color: '#000000',
             zIndex: canvas.elements.length,
         });
         canvas.elements.push(el);
@@ -874,7 +927,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     let wrapNoSpineImageFilename = null;
     let frontOriginalUrl = null;
     let backOriginalUrl = null;
+    let spineOriginalUrl = null;
+    let wrapOriginalUrl = null;
+    let wrapNoSpineOriginalUrl = null;
     let spineOverride = null;  // Set by Lulu template import, cleared on manual spec change
+
+    // Maps a slot name to its "remembered original URL" var so the Edit button
+    // can re-open the cropper with the source image instead of the already-
+    // cropped output. Reset alongside the filename trackers.
+    function getSlotOriginalUrl(slot) {
+        return { front: frontOriginalUrl, back: backOriginalUrl,
+                 spine: spineOriginalUrl, wrap: wrapOriginalUrl,
+                 wrap_no_spine: wrapNoSpineOriginalUrl }[slot] || null;
+    }
+    function setSlotOriginalUrl(slot, url) {
+        if (slot === 'front') frontOriginalUrl = url;
+        else if (slot === 'back') backOriginalUrl = url;
+        else if (slot === 'spine') spineOriginalUrl = url;
+        else if (slot === 'wrap') wrapOriginalUrl = url;
+        else if (slot === 'wrap_no_spine') wrapNoSpineOriginalUrl = url;
+    }
 
     // ─── Wire up Import Lulu Template early (before async init) ────
     const templateFileInput = document.getElementById('template-file-input');
@@ -927,6 +999,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (result.spine_width) spineOverride = result.spine_width;
 
             await recalculate();
+
+            // Programmatically setting .value above does NOT fire 'change'
+            // events, so the normal input handlers (which call scheduleAutoSave)
+            // never run. Without this explicit call, the new page count /
+            // binding / paper type / spineOverride get rendered into the
+            // current session but never persisted to the project file — on
+            // reload, the project reverts to the old values.
+            scheduleAutoSave();
 
             let statusText = `${result.trim_name || 'Unknown'}, ${result.page_count}pp, ${result.binding}, spine ${result.spine_width}"`;
             if (result.paper_type_confident === false) {
@@ -982,6 +1062,26 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.log(`[Fonts] Preloaded ${loadPromises.length} font variants`);
             if (canvas) canvas.draw();
         });
+    }
+
+    // Force-load a font family into document.fonts so the canvas can paint with
+    // it. Canvas ctx.font silently falls back when @font-face hasn't been
+    // fetched, and once a frame is drawn it doesn't re-render — so any font
+    // change *must* await the load before redrawing or the user sees no change.
+    async function ensureFontLoaded(fontId) {
+        if (!fontId || !document.fonts) return;
+        const cssFamily = FONT_CSS_MAP[fontId] || `"${_fontIdToDisplay(fontId)}", serif`;
+        const family = cssFamily.split(',')[0].trim();
+        const styles = FONT_STYLES_MAP[fontId];
+        const weights = styles?.weights?.length ? styles.weights : [400, 700];
+        const loads = [];
+        for (const w of weights) {
+            loads.push(document.fonts.load(`${w} 16px ${family}`).catch(() => {}));
+            if (styles?.italic) {
+                loads.push(document.fonts.load(`italic ${w} 16px ${family}`).catch(() => {}));
+            }
+        }
+        try { await Promise.all(loads); } catch (_) {}
     }
 
     // Update a weight <select> and italic checkbox based on a font's available styles
@@ -1218,6 +1318,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (savedConfig && Object.keys(savedConfig).length > 0) {
         _suppressAutoSave = true;
         applyConfig(savedConfig);
+        // applyConfig may restore a Lulu spineOverride; rerun the calc so the
+        // spread reflects it. Without this re-calc the override sits in the
+        // session variable but never reaches the spread/canvas geometry.
+        if (spineOverride) await recalculate();
         updateContent();
         _suppressAutoSave = false;
     }
@@ -1245,6 +1349,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'spine-heb-offset-x', 'spine-heb-offset-y',
         'spine-separator', 'spine-separator-gap', 'spine-separator-size',
         'spine-lang-mode',
+        'spine-letterspacing', 'spine-hebrew-letterspacing',
         'back-title', 'back-title-font', 'back-title-size', 'back-title-color',
         'back-title-letterspacing', 'back-title-lineheight', 'back-title-opacity',
         'back-text', 'back-text-font', 'back-text-size', 'back-text-color',
@@ -1266,11 +1371,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     allInputs.forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
+        const isFontSelect = el.classList && el.classList.contains('font-select');
         const handler = () => {
             if (specSet.has(id)) {
                 spineOverride = null;  // Manual spec change clears Lulu override
                 clearTimeout(debounceTimer);
                 debounceTimer = setTimeout(() => recalculate(), 120);
+            } else if (isFontSelect) {
+                // Load the chosen font before redrawing — canvas needs the
+                // @font-face fetched into document.fonts or it paints with a
+                // fallback and never updates (canvas frames don't reflow).
+                ensureFontLoaded(el.value).then(() => updateContent());
+                // Also update immediately so other content (text, sizes) reflects;
+                // the post-load updateContent will repaint with the loaded font.
+                updateContent();
             } else {
                 updateContent();
             }
@@ -1390,14 +1504,73 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (err) { /* user cancelled */ }
     });
 
+    // Edit + Clear buttons for the spread-image slots (wrap / spine / wrap_no_spine).
+    // The cropper is re-opened with the remembered source URL so the user can re-crop
+    // and/or re-tweak color sliders; the merged adjustments are pushed back to the
+    // panel sliders so they reflect what was applied.
+    ['wrap', 'spine', 'wrap_no_spine'].forEach(slot => {
+        const editBtn = document.getElementById(`${slot}-image-edit`);
+        const clearBtn = document.getElementById(`${slot}-image-clear`);
+        const adjKey = { wrap: 'wrapImageAdj', spine: 'spineImageAdj',
+                         wrap_no_spine: 'wrapNoSpineImageAdj' }[slot];
+        const setterFn = { wrap: 'setWrapImage', spine: 'setSpineImage',
+                           wrap_no_spine: 'setWrapNoSpineImage' }[slot];
+
+        if (editBtn) {
+            editBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const srcUrl = getSlotOriginalUrl(slot);
+                if (!srcUrl) {
+                    showStatus('No source image stored for this slot — re-upload via "Add Image".', 'error');
+                    return;
+                }
+                try {
+                    const result = await cropper.open(srcUrl, { target: slot, spread: currentSpread });
+                    if (result && result.blob) {
+                        const cropped = await uploadCroppedBlob(result.blob);
+                        if (cropped) {
+                            applyImageToTarget(slot, cropped.filename, cropped.url,
+                                               result.adjustments || null, srcUrl);
+                        }
+                    }
+                } catch (err) { /* user cancelled */ }
+            });
+        }
+
+        if (clearBtn) {
+            clearBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (slot === 'wrap') wrapImageFilename = null;
+                else if (slot === 'spine') spineImageFilename = null;
+                else wrapNoSpineImageFilename = null;
+                setSlotOriginalUrl(slot, null);
+                canvas[adjKey] = { brightness: 100, contrast: 100, saturate: 100, shadows: 0,
+                                   blackPoint: 0, panX: 0, panY: 0, imageZoom: 1 };
+                canvas[setterFn](null);
+                hideSpreadSlot(slot);
+                scheduleAutoSave();
+            });
+        }
+    });
+
     // ─── Slot Image Adjustment Sliders ──────────────────────
+    // Maps a slot name (matching the `data-slot` attribute) to the canvas
+    // adjustment property. Used by every slot-adj surface — keep in sync if
+    // you ever add a new slot type.
+    const SLOT_TO_ADJ = {
+        front: 'frontImageAdj',
+        back: 'backImageAdj',
+        spine: 'spineImageAdj',
+        wrap: 'wrapImageAdj',
+        wrap_no_spine: 'wrapNoSpineImageAdj',
+    };
     document.querySelectorAll('.slot-adjustments input[type="range"]').forEach(input => {
         input.addEventListener('input', () => {
             const slot = input.dataset.slot;
             const prop = input.dataset.prop;
-            const val = parseFloat(input.value);
-            const adjKey = slot === 'front' ? 'frontImageAdj' : 'backImageAdj';
-            canvas[adjKey][prop] = val;
+            const adjKey = SLOT_TO_ADJ[slot];
+            if (!adjKey || !canvas[adjKey]) return;
+            canvas[adjKey][prop] = parseFloat(input.value);
             input.nextElementSibling.textContent = input.value;
             canvas.draw();
             scheduleAutoSave();
@@ -1408,16 +1581,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.querySelectorAll('.slot-adj-reset').forEach(btn => {
         btn.addEventListener('click', () => {
             const slot = btn.dataset.slot;
-            const adjKey = slot === 'front' ? 'frontImageAdj' : 'backImageAdj';
+            const adjKey = SLOT_TO_ADJ[slot];
+            if (!adjKey) return;
             canvas[adjKey] = { ..._adjDefaults };
             const panel = document.getElementById(`${slot}-slot-adj`);
-            panel.querySelectorAll('input[type="range"]').forEach(inp => {
-                const prop = inp.dataset.prop;
-                const def = _adjDefaults[prop] != null ? _adjDefaults[prop] : 0;
-                inp.value = def;
-                inp.nextElementSibling.textContent = def;
-            });
+            if (panel) {
+                panel.querySelectorAll('input[type="range"]').forEach(inp => {
+                    const prop = inp.dataset.prop;
+                    const def = _adjDefaults[prop] != null ? _adjDefaults[prop] : 0;
+                    inp.value = def;
+                    inp.nextElementSibling.textContent = def;
+                });
+            }
             canvas.draw();
+            scheduleAutoSave();
         });
     });
 
@@ -1499,6 +1676,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         wrapNoSpineImageFilename = null;
         frontOriginalUrl = null;
         backOriginalUrl = null;
+        spineOriginalUrl = null;
+        wrapOriginalUrl = null;
+        wrapNoSpineOriginalUrl = null;
+        // Clear any Lulu-template spine override carried over from a previous
+        // project; the new project's applyConfig will restore it from
+        // _spineOverride if needed.
+        spineOverride = null;
         // Reset image upload UI
         ['front', 'back'].forEach(prefix => {
             const preview = document.getElementById(`${prefix}-image-preview`);
@@ -1512,6 +1696,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (content) content.hidden = false;
             if (adj) adj.hidden = true;
         });
+        // Hide the spread-images section + all three blocks
+        ['wrap', 'spine', 'wrap_no_spine'].forEach(slot => {
+            const block = document.getElementById(`${slot}-slot-block`);
+            if (block) block.hidden = true;
+        });
+        const _sis = document.getElementById('spread-images-section');
+        if (_sis) _sis.hidden = true;
         // Clear position overrides
         Object.keys(formElementPositions).forEach(k => delete formElementPositions[k]);
         // Clear fades
@@ -1625,6 +1816,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             'spine-heb-offset-x', 'spine-heb-offset-y',
             'spine-separator', 'spine-separator-size', 'spine-separator-gap',
             'spine-lang-mode',
+            'spine-letterspacing', 'spine-hebrew-letterspacing',
         ],
         'effects': ['_fades', '_elements'],
     };
@@ -1978,12 +2170,22 @@ document.addEventListener('DOMContentLoaded', async () => {
                 style.textContent = rules;
                 document.head.appendChild(style);
 
-                // Update FONT_CSS_MAP for each new family
+                // Update FONT_CSS_MAP/styles_map and preload so the canvas can
+                // paint with these fonts as soon as the user selects them.
                 result.new_families.forEach(f => {
-                    if (!FONT_CSS_MAP[f.id]) {
-                        FONT_CSS_MAP[f.id] = f.css_family;
+                    if (!FONT_CSS_MAP[f.id]) FONT_CSS_MAP[f.id] = f.css_family;
+                    if (f.available_weights) {
+                        FONT_STYLES_MAP[f.id] = {
+                            weights: f.available_weights,
+                            italic: !!f.has_italic,
+                            boldItalic: !!f.has_bold_italic,
+                        };
                     }
                 });
+                if (document.fonts) {
+                    Promise.all(result.new_families.map(f => ensureFontLoaded(f.id)))
+                        .then(() => { if (canvas) canvas.draw(); });
+                }
             }
 
             // Update global fonts list and refresh all selects
@@ -2110,6 +2312,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             spine_separator_gap: parseInt(val('spine-separator-gap')) || 10,
             spine_separator_size: parseInt(val('spine-separator-size')) || 9,
             spine_lang_mode: val('spine-lang-mode') || 'auto',
+            spine_letterspacing: parseFloat(val('spine-letterspacing')) || 0,
+            spine_hebrew_letterspacing: parseFloat(val('spine-hebrew-letterspacing')) || 0,
             back_title: val('back-title'),
             back_title_size: parseInt(val('back-title-size')) || 18,
             back_title_color: val('back-title-color'),
@@ -2165,14 +2369,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         canvas.draw();
     }
 
-    async function generatePDF() {
-        const statusEl = document.getElementById('generate-status');
-        statusEl.hidden = false;
-        statusEl.className = 'status-message loading';
-        statusEl.textContent = 'Generating PDF...';
-
-        try {
-            const data = {
+    // Build the request payload shared by both /api/generate-pdf and
+    // /api/preview-print. Anything sent to the server about the current cover
+    // state is here, so previews stay byte-for-byte aligned with downloads.
+    function buildCoverPayload() {
+        return {
                 trim_size: val('trim-size'),
                 page_count: parseInt(val('page-count')) || 200,
                 paper_type: val('paper-type'),
@@ -2226,6 +2427,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 spine_separator_gap: parseInt(val('spine-separator-gap')) || 10,
                 spine_separator_size: parseInt(val('spine-separator-size')) || 9,
                 spine_lang_mode: val('spine-lang-mode') || 'auto',
+                spine_letterspacing: parseFloat(val('spine-letterspacing')) || 0,
+                spine_hebrew_letterspacing: parseFloat(val('spine-hebrew-letterspacing')) || 0,
                 back_title: val('back-title'),
                 back_title_font: val('back-title-font'),
                 back_title_size: parseInt(val('back-title-size')) || 18,
@@ -2292,7 +2495,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Text position overrides (from canvas drag/resize)
                 element_positions: Object.keys(formElementPositions).length > 0 ? formElementPositions : null,
             };
+    }
 
+    async function generatePDF() {
+        const statusEl = document.getElementById('generate-status');
+        statusEl.hidden = false;
+        statusEl.className = 'status-message loading';
+        statusEl.textContent = 'Generating PDF...';
+
+        try {
+            const data = buildCoverPayload();
             const result = await fetchJSON('/api/generate-pdf', { method: 'POST', body: data });
 
             statusEl.className = 'status-message success';
@@ -2304,6 +2516,110 @@ document.addEventListener('DOMContentLoaded', async () => {
             statusEl.textContent = `Error: ${err.message}`;
         }
     }
+
+    // ─── Print Preview Modal ────────────────────────────────────
+    // Two variants share the same modal:
+    //  - /api/preview-print: rasterize the actual PDF (what's in the file).
+    //  - /api/preview-soft-proof: round-trip RGB→CMYK(GRACoL)→RGB so saturated
+    //    colors get compressed to the printable gamut — closer to what Lulu's
+    //    press will actually produce.
+    async function previewPrint(endpoint, label) {
+        const modal = document.getElementById('preview-print-modal');
+        const loading = document.getElementById('preview-print-loading');
+        const imgEl = document.getElementById('preview-print-image');
+        const dlLink = document.getElementById('preview-print-download');
+        const infoEl = document.getElementById('preview-print-spread-info');
+        modal.hidden = false;
+        loading.hidden = false;
+        loading.className = 'status-message loading';
+        loading.textContent = `Generating ${label}…`;
+        imgEl.hidden = true;
+        imgEl.src = '';
+        dlLink.href = '#';
+        infoEl.textContent = '';
+
+        try {
+            const data = buildCoverPayload();
+            const result = await fetchJSON(endpoint, { method: 'POST', body: data });
+            if (result.error) throw new Error(result.error);
+            imgEl.onload = () => {
+                loading.hidden = true;
+                imgEl.hidden = false;
+            };
+            imgEl.src = result.png_url + `?t=${Date.now()}`;  // cache-bust
+            dlLink.href = result.pdf_url;
+            if (result.spread) {
+                const s = result.spread;
+                let info = `${s.spread_width.toFixed(3)}" × ${s.spread_height.toFixed(3)}" · spine ${s.spine_width.toFixed(3)}"`;
+                if (result.soft_proof_profile) {
+                    info += ` · proof: ${result.soft_proof_profile}`;
+                }
+                infoEl.textContent = info;
+            }
+        } catch (err) {
+            loading.className = 'status-message error';
+            loading.textContent = `Preview failed: ${err.message}`;
+        }
+    }
+
+    document.getElementById('btn-preview-print').addEventListener('click',
+        () => previewPrint('/api/preview-print', 'print preview'));
+    document.getElementById('btn-soft-proof').addEventListener('click',
+        () => previewPrint('/api/preview-soft-proof', 'CMYK soft-proof'));
+    document.getElementById('preview-print-close').addEventListener('click', () => {
+        document.getElementById('preview-print-modal').hidden = true;
+    });
+    document.querySelector('#preview-print-modal .modal-backdrop').addEventListener('click', () => {
+        document.getElementById('preview-print-modal').hidden = true;
+    });
+
+    // ─── Flat exports ───────────────────────────────────────────
+    // Bypass Lulu's per-glyph reprocessing by sending them a single rasterized
+    // image instead of layered vector content. We round-trip through our normal
+    // PDF generator first so every text/effect renders consistently, then
+    // rasterize the result with pdftoppm and wrap it back into a PDF.
+    async function exportFlat(endpoint, body, label) {
+        const statusEl = document.getElementById('generate-status');
+        statusEl.hidden = false;
+        statusEl.className = 'status-message loading';
+        statusEl.textContent = `Rendering ${label}…`;
+        try {
+            const data = Object.assign(buildCoverPayload(), body || {});
+            const result = await fetchJSON(endpoint, { method: 'POST', body: data });
+            if (result.error) throw new Error(result.error);
+            statusEl.className = 'status-message success';
+            const sz = result.raster_size
+                ? ` (${result.raster_size[0]}×${result.raster_size[1]}px @ ${result.raster_dpi} DPI)`
+                : '';
+            statusEl.innerHTML = `${label} ready${sz} — <a href="${result.url}" target="_blank" style="color:#56d364;text-decoration:underline">Download</a>`;
+        } catch (err) {
+            statusEl.className = 'status-message error';
+            statusEl.textContent = `Error: ${err.message}`;
+        }
+    }
+    // Fine Art quality preset: 600 DPI + lossless PNG-inside-PDF (or sRGB
+    // TIFF/PNG at 600 DPI for the image exports). The checkbox is a single
+    // source of truth — all three flat-export buttons read it.
+    function fineArtOpts(format) {
+        const fineArt = document.getElementById('opt-fine-art-quality')?.checked;
+        const dpi = fineArt ? 600 : 300;
+        const body = { flatten_dpi: dpi };
+        if (format) body.flat_format = format;
+        if (fineArt) body.fine_art = true;
+        return body;
+    }
+    document.getElementById('btn-export-flat-pdf').addEventListener('click', () => {
+        const fa = document.getElementById('opt-fine-art-quality')?.checked;
+        exportFlat('/api/export-flat-pdf', fineArtOpts(), fa ? 'fine-art flat PDF' : 'flat PDF');
+    });
+    document.getElementById('btn-export-flat-png').addEventListener('click', () => {
+        const fa = document.getElementById('opt-fine-art-quality')?.checked;
+        exportFlat('/api/export-image', fineArtOpts('png'), fa ? 'fine-art PNG' : 'flat PNG');
+    });
+    document.getElementById('btn-export-flat-tiff').addEventListener('click', () => {
+        const fa = document.getElementById('opt-fine-art-quality')?.checked;
+        exportFlat('/api/export-image', fineArtOpts('tiff'), fa ? 'fine-art TIFF' : 'sRGB TIFF');
+    });
 
     // ─── Shopify ────────────────────────────────────────────────
 
@@ -2377,14 +2693,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                     finalUrl = r.url;
                 }
 
-                // Apply to the chosen target
-                applyImageToTarget(target, finalFilename, finalUrl, adjustments);
+                // Apply to the chosen target. Pass the source URL so the Edit
+                // button on this slot can re-open the cropper on the original
+                // (uncropped) image later.
+                applyImageToTarget(target, finalFilename, finalUrl, adjustments, r.url);
             });
             body.appendChild(div);
         });
     }
 
-    function applyImageToTarget(target, filename, url, adjustments) {
+    function applyImageToTarget(target, filename, url, adjustments, originalUrl) {
         const imgEl = new Image();
         imgEl.crossOrigin = 'anonymous';
 
@@ -2406,6 +2724,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         else if (target === 'wrap') wrapImageFilename = filename;
         else if (target === 'wrap_no_spine') wrapNoSpineImageFilename = filename;
 
+        // Remember the pre-crop URL so the Edit button can re-open the cropper
+        // with the source image, not the already-cropped output.
+        if (originalUrl) setSlotOriginalUrl(target, originalUrl);
+
         // Apply adjustments
         if (adjustments) canvas[slot.adj] = { ...canvas[slot.adj], ...adjustments };
 
@@ -2423,9 +2745,57 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (editBtn) editBtn.hidden = false;
             if (content) content.hidden = true;
             if (adjPanel) adjPanel.hidden = false;
+
+            // For spread-image slots (wrap/spine/wrap_no_spine) reveal their
+            // block + parent section, then mirror the merged canvas[slot.adj]
+            // values onto the panel sliders so the user can see/tweak them.
+            revealSpreadSlot(target);
+            syncSlotAdjUI(target);
+
             scheduleAutoSave();
         };
         imgEl.src = url;
+    }
+
+    function revealSpreadSlot(slot) {
+        if (slot !== 'wrap' && slot !== 'spine' && slot !== 'wrap_no_spine') return;
+        const section = document.getElementById('spread-images-section');
+        const block = document.getElementById(`${slot}-slot-block`);
+        if (section) section.hidden = false;
+        if (block) block.hidden = false;
+    }
+
+    function hideSpreadSlot(slot) {
+        const block = document.getElementById(`${slot}-slot-block`);
+        if (block) block.hidden = true;
+        // Hide the parent section if all three spread blocks are hidden
+        const anyVisible = ['wrap', 'spine', 'wrap_no_spine'].some(s => {
+            const b = document.getElementById(`${s}-slot-block`);
+            return b && !b.hidden;
+        });
+        const section = document.getElementById('spread-images-section');
+        if (section) section.hidden = !anyVisible;
+    }
+
+    // Push canvas[slot.adj] values onto the slot-adj slider UI for one slot.
+    // Use this whenever the adjustment state changes outside the sliders
+    // (project load, cropper roundtrip, etc.) so the UI stays in sync.
+    function syncSlotAdjUI(slot) {
+        const adjKey = { front: 'frontImageAdj', back: 'backImageAdj',
+                         spine: 'spineImageAdj', wrap: 'wrapImageAdj',
+                         wrap_no_spine: 'wrapNoSpineImageAdj' }[slot];
+        if (!adjKey || !canvas[adjKey]) return;
+        const panel = document.getElementById(`${slot}-slot-adj`);
+        if (!panel) return;
+        panel.querySelectorAll('input[type="range"]').forEach(inp => {
+            const prop = inp.dataset.prop;
+            if (prop in canvas[adjKey]) {
+                inp.value = canvas[adjKey][prop];
+                if (inp.nextElementSibling) {
+                    inp.nextElementSibling.textContent = inp.value;
+                }
+            }
+        });
     }
 
     // ─── Upload Helper ──────────────────────────────────────────
@@ -2564,6 +2934,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         config['spine-band-gradient'] = document.getElementById('spine-band-gradient').checked;
         config['spine-italic'] = document.getElementById('spine-italic').checked;
         config['spine-hebrew-italic'] = document.getElementById('spine-hebrew-italic').checked;
+        // Lulu's exact spine width (set when a Lulu template is imported). Saved
+        // so the next session reopens with the same spread geometry the template
+        // was generated for — without this, the spread reverts to our formula
+        // which can differ by ~0.030" and shift the spine off the template guides.
+        if (spineOverride) config['_spineOverride'] = spineOverride;
         // Hebrew fields
         config['hebrew-title'] = val('hebrew-title');
         config['spine-hebrew'] = val('spine-hebrew');
@@ -2619,6 +2994,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             else el.value = value;
         });
+        // Restore Lulu's exact spine width override if the project carries one.
+        // The next recalculate() call will read this and use it instead of our
+        // formula-derived spine width — keeping the spine aligned with whatever
+        // Lulu template was imported into this project.
+        spineOverride = config['_spineOverride'] || null;
         // Sync spine band controls visibility
         const _sbc2 = document.getElementById('spine-band-controls');
         if (_sbc2) _sbc2.hidden = !document.getElementById('spine-band-enabled').checked;
@@ -2675,20 +3055,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
 
-        // Sync slot adjustment slider UI values
-        ['front', 'back'].forEach(slot => {
-            const adjKey = slot === 'front' ? 'frontImageAdj' : 'backImageAdj';
-            const adj = canvas[adjKey];
-            const panel = document.getElementById(`${slot}-slot-adj`);
-            if (!panel) return;
-            panel.querySelectorAll('input[type="range"]').forEach(inp => {
-                const prop = inp.dataset.prop;
-                if (prop && adj[prop] != null) {
-                    inp.value = adj[prop];
-                    if (inp.nextElementSibling) inp.nextElementSibling.textContent = adj[prop];
-                }
-            });
-        });
+        // Sync slot adjustment slider UI values for every slot we now support.
+        // syncSlotAdjUI also no-ops cleanly when the panel doesn't exist (e.g.
+        // a slot block that's currently hidden because no image is loaded).
+        ['front', 'back', 'spine', 'wrap', 'wrap_no_spine'].forEach(syncSlotAdjUI);
         // Restore element position overrides
         if (config['_formElementPositions']) {
             Object.assign(formElementPositions, config['_formElementPositions']);

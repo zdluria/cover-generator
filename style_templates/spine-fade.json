@@ -1,0 +1,24 @@
+{
+  "name": "spine-fade",
+  "kind": "effects",
+  "description": "",
+  "fields": {
+    "_fades": [
+      {
+        "fadeMode": "radial-vertical",
+        "fadeColor": "#ffffff",
+        "fadeSpread": 42,
+        "fadeStart": 14,
+        "fadeDensity": 70,
+        "fadeTarget": "front",
+        "fadeScaleX": 36,
+        "fadeScaleY": 105,
+        "x": 3.7006385000000064,
+        "y": 0.625,
+        "width": 6.375,
+        "height": 9,
+        "opacity": 0.81
+      }
+    ]
+  }
+}

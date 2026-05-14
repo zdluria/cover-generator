@@ -1,0 +1,33 @@
+{
+  "name": "spine-centered",
+  "kind": "spine-only",
+  "description": "",
+  "fields": {
+    "spine-text": "Book of Psalms",
+    "spine-hebrew": "\u05ea\u05d4\u05dc\u05d9\u05dd",
+    "spine-font": "EBGaramond",
+    "spine-hebrew-font": "EzraSIL",
+    "spine-text-color": "#000000",
+    "spine-hebrew-color": "#100f0f",
+    "spine-size": "37",
+    "spine-hebrew-size": "34",
+    "spine-weight": "400",
+    "spine-hebrew-weight": "400",
+    "spine-italic": false,
+    "spine-hebrew-italic": false,
+    "spine-opacity": "100",
+    "spine-hebrew-opacity": "81",
+    "spine-offset-x": "0",
+    "spine-offset-y": "0",
+    "spine-eng-offset-x": "0",
+    "spine-eng-offset-y": "0",
+    "spine-heb-offset-x": "11",
+    "spine-heb-offset-y": "4",
+    "spine-separator": "none",
+    "spine-separator-size": "4",
+    "spine-separator-gap": "40",
+    "spine-lang-mode": "hebrew_only",
+    "spine-letterspacing": "0",
+    "spine-hebrew-letterspacing": "6"
+  }
+}

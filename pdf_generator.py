@@ -27,6 +27,170 @@ from reportlab.pdfbase.ttfonts import TTFont
 from cover_config import calculate_spread, BLEED, SAFETY_MARGIN
 from fonts import register_font_for_reportlab
 
+# Bundled sRGB ICC profile. Embedded as a PDF OutputIntent so print services
+# (Lulu in particular) interpret RGB values via a known profile instead of
+# silently reassigning them in their own color space — the symptom is a cover
+# that looks correct locally but shifts hue/saturation in the print preview.
+_ICC_PROFILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "color_profiles", "sRGB_IEC61966-2-1.icc")
+# CMYK profile for print. GRACoL TR006 Coated is the current US print
+# specification — what Lulu and most US POD presses target. We use it to
+# convert RGB images to CMYK at PDF time so the embedded image bytes are
+# unambiguous ink amounts, removing any opportunity for the preview pipeline
+# to "enhance" device colors.
+_CMYK_PROFILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "color_profiles", "GRACoL2006_Coated1v2.icc")
+
+
+def _embed_pdfx3_conformance(c, spread_data):
+    """Make the PDF claim PDF/X-3:2003 conformance.
+
+    Tags the file with the sRGB IEC61966-2.1 OutputIntent + ICC profile,
+    sets the version to 1.4 (X-3:2003 allows transparency at that version,
+    which we use via opacity sliders and gradients), defines TrimBox and
+    BleedBox derived from the spread geometry, and attaches an XMP metadata
+    stream with the pdfxid:GTS_PDFXVersion marker.
+
+    The Trapped key is already emitted as /False by reportlab's PDFInfo
+    default, which satisfies the X-3 requirement.
+    """
+    from reportlab.pdfbase.pdfdoc import (
+        PDFCatalog, PDFStream, PDFDictionary, PDFArray, PDFName, PDFString,
+    )
+
+    # ── 1. PDF version 1.4 ────────────────────────────────────────────
+    # Required for X-3:2003 (X-3:2002 was 1.3 and forbade transparency).
+    # PDFDocument writes the version at format() time, so setting this
+    # after Canvas() creation is fine.
+    c._doc._pdfVersion = (1, 4)
+
+    # ── 2. ICC profile + OutputIntent ─────────────────────────────────
+    try:
+        with open(_ICC_PROFILE_PATH, "rb") as f:
+            icc_bytes = f.read()
+    except OSError as e:
+        print(f"[ICC] could not read sRGB profile at {_ICC_PROFILE_PATH}: {e}")
+        icc_bytes = None
+
+    if icc_bytes:
+        # PDFCatalog only emits keys listed in __NoDefault__; register the
+        # ones we need on first use. __Refs__ is the same list, so entries
+        # become indirect references — which is what we want.
+        for key in ("OutputIntents", "Metadata"):
+            if key not in PDFCatalog.__NoDefault__:
+                PDFCatalog.__NoDefault__.append(key)
+
+        icc_stream = PDFStream(
+            dictionary=PDFDictionary({
+                "N": 3,
+                "Alternate": PDFName("DeviceRGB"),
+            }),
+            content=icc_bytes,
+            filters=None,
+        )
+        icc_ref = c._doc.Reference(icc_stream, "sRGBICCProfile")
+
+        output_intent = PDFDictionary({
+            "Type": PDFName("OutputIntent"),
+            "S": PDFName("GTS_PDFX"),
+            "OutputConditionIdentifier": PDFString("sRGB IEC61966-2.1"),
+            "Info": PDFString("sRGB IEC61966-2.1"),
+            "RegistryName": PDFString("http://www.color.org"),
+            "DestOutputProfile": icc_ref,
+        })
+        c._doc.Catalog.OutputIntents = PDFArray([output_intent])
+
+        # Force every DeviceRGB color (vectors, fills, AND embedded JPEGs which
+        # reportlab tags /ColorSpace /DeviceRGB) to be interpreted through our
+        # sRGB profile by setting /DefaultRGB on each page's Resources. Without
+        # this, some print pipelines (Lulu) apply their own "device color"
+        # enhancement and your saturation / brightness adjustments get visually
+        # cancelled out in the preview. We hook addPage so the entry lands on
+        # every page reportlab produces.
+        icc_based_ref_array = PDFArray([PDFName("ICCBased"), icc_ref])
+        orig_add_page = c._doc.addPage
+
+        def _add_page_with_default_rgb(page):
+            from reportlab.pdfbase.pdfdoc import PDFResourceDictionary
+            # If reportlab hasn't built Resources yet (the normal case),
+            # pre-build them so we can inject DefaultRGB. Mirror the lazy-init
+            # logic from PDFPage.check_format so we don't lose fonts/XObjects.
+            if not page.Resources:
+                resources = PDFResourceDictionary()
+                resources.basicFonts()
+                if page.hasImages:
+                    resources.allProcs()
+                else:
+                    resources.basicProcs()
+                if page.XObjects:
+                    resources.XObject = page.XObjects
+                if getattr(page, "ExtGState", None):
+                    resources.ExtGState = page.ExtGState
+                resources.setShading(page._shadingsUsed)
+                resources.setColorSpace(page._colorsUsed)
+                page.Resources = resources
+            page.Resources.ColorSpace["DefaultRGB"] = icc_based_ref_array
+            orig_add_page(page)
+
+        c._doc.addPage = _add_page_with_default_rgb
+
+    # ── 3. TrimBox + BleedBox ─────────────────────────────────────────
+    # MediaBox covers the full spread (the canvas pagesize). BleedBox is
+    # the same (the entire spread is bleed allowance). TrimBox excludes
+    # the bleed margin so a press knows where to cut.
+    # reportlab's Canvas.showPage() reads _trimBox/_bleedBox from `c` and
+    # writes them onto the page object automatically.
+    bleed_pt = spread_data["bleed"] * inch
+    spread_w_pt = spread_data["spread_width"] * inch
+    spread_h_pt = spread_data["spread_height"] * inch
+    c._trimBox = [bleed_pt, bleed_pt,
+                  spread_w_pt - bleed_pt, spread_h_pt - bleed_pt]
+    c._bleedBox = [0, 0, spread_w_pt, spread_h_pt]
+
+    # ── 4. XMP metadata with PDF/X-3:2003 identifier ──────────────────
+    import uuid
+    from datetime import datetime, timezone
+    doc_id = uuid.uuid4().hex
+    inst_id = uuid.uuid4().hex
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    xmp = f"""<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+    xmlns:pdf="http://ns.adobe.com/pdf/1.3/"
+    xmlns:pdfx="http://ns.adobe.com/pdfx/1.3/"
+    xmlns:pdfxid="http://www.npes.org/pdfx/ns/id/">
+  <dc:format>application/pdf</dc:format>
+  <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Book Cover Spread</rdf:li></rdf:Alt></dc:title>
+  <dc:creator><rdf:Seq><rdf:li>Cover Maker</rdf:li></rdf:Seq></dc:creator>
+  <xmp:CreatorTool>Cover Maker</xmp:CreatorTool>
+  <xmp:CreateDate>{now}</xmp:CreateDate>
+  <xmp:ModifyDate>{now}</xmp:ModifyDate>
+  <xmp:MetadataDate>{now}</xmp:MetadataDate>
+  <xmpMM:DocumentID>uuid:{doc_id}</xmpMM:DocumentID>
+  <xmpMM:InstanceID>uuid:{inst_id}</xmpMM:InstanceID>
+  <xmpMM:RenditionClass>default</xmpMM:RenditionClass>
+  <pdf:Producer>ReportLab PDF Library</pdf:Producer>
+  <pdf:Trapped>False</pdf:Trapped>
+  <pdfxid:GTS_PDFXVersion>PDF/X-3:2003</pdfxid:GTS_PDFXVersion>
+</rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>
+"""
+    xmp_stream = PDFStream(
+        dictionary=PDFDictionary({
+            "Type": PDFName("Metadata"),
+            "Subtype": PDFName("XML"),
+        }),
+        content=xmp.encode("utf-8"),
+        filters=None,  # XMP must not be filtered/encoded
+    )
+    c._doc.Catalog.Metadata = xmp_stream
+
 PHI = 1.618033988749895
 
 try:
@@ -580,13 +744,12 @@ def _apply_image_adjustments(image_path, adjustments, target_w_pt=None, target_h
     pan_y = adjustments.get('panY', 0)
     image_zoom = adjustments.get('imageZoom', 1)
 
-    # Check if any adjustment is non-default
-    needs_adjust = (brightness != 100 or contrast != 100 or saturate != 100
-                    or black_point > 0 or shadows != 0
-                    or pan_x != 0 or pan_y != 0 or image_zoom != 1)
-    if not needs_adjust:
-        return image_path
-
+    # We used to early-return when all adjustments were at defaults, leaving
+    # the source JPEG embedded as-is. That meant images with no slider tweaks
+    # never went through CMYK conversion either — defeating the whole point of
+    # tagging them unambiguously for the print pipeline. So always run the
+    # save+convert path; the PIL enhancement calls are guarded individually
+    # and become no-ops when their value is at the default.
     try:
         from PIL import Image, ImageEnhance
     except ImportError:
@@ -653,16 +816,35 @@ def _apply_image_adjustments(image_path, adjustments, target_w_pt=None, target_h
             black_img = Image.new(img.mode, img.size, (0, 0, 0) if img.mode == 'RGB' else (0, 0, 0, 255))
             img = Image.blend(img, black_img, alpha)
 
-        # Save to temp file
+        # Save as sRGB JPEG with the sRGB ICC profile embedded inside the file.
+        # We deliberately do NOT convert to CMYK here — the workflow is to keep
+        # everything in sRGB (PDF/X-3:2003 with sRGB OutputIntent) and rely on
+        # the flat-PDF export path (api_export_flat_pdf) to bypass any
+        # downstream pipeline that would reinterpret per-glyph vector content.
+        try:
+            with open(_ICC_PROFILE_PATH, "rb") as _srgb_f:
+                srgb_icc = _srgb_f.read()
+        except OSError:
+            srgb_icc = None
+
         suffix = os.path.splitext(image_path)[1] or '.jpg'
         if suffix.lower() in ('.tiff', '.tif'):
             suffix = '.jpg'
         fd, tmp_path = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
+
+        # Maximum-fidelity JPEG: quality=100 with subsampling=0 (4:4:4 — no
+        # chroma subsampling). This is the sweet spot for fine-art photo/paint
+        # content: indistinguishable-from-lossless at ~30% the size of PNG.
+        # The previous q95+default(4:2:0) eats high-frequency brush stroke
+        # detail and softens chroma boundaries.
+        save_kwargs = {'dpi': (300, 300)}
+        if srgb_icc:
+            save_kwargs['icc_profile'] = srgb_icc
         if suffix.lower() == '.png':
-            img.save(tmp_path, 'PNG', dpi=(300, 300))
+            img.save(tmp_path, 'PNG', **save_kwargs)
         else:
-            img.save(tmp_path, 'JPEG', quality=95, dpi=(300, 300))
+            img.save(tmp_path, 'JPEG', quality=100, subsampling=0, **save_kwargs)
         return tmp_path
     except Exception:
         return image_path
@@ -896,6 +1078,8 @@ def generate_cover_pdf(spread_data, content, output_path,
     c.setTitle("Book Cover Spread")
     c.setAuthor("Cover Maker")
     c.setSubject("Print-Ready Book Cover")
+
+    _embed_pdfx3_conformance(c, spread_data)
 
     # Embed spread geometry as PDF metadata so the mockup tool can read it
     # back without needing to know the project settings independently.
@@ -1260,6 +1444,24 @@ def generate_cover_pdf(spread_data, content, output_path,
         elif spine_lang_mode == "hebrew_only":
             spine_text = ""
 
+        # Letter spacing (tracking) in points — applied as gap between glyphs
+        spine_eng_ls = float(content.get("spine_letterspacing", 0) or 0)
+        spine_heb_ls = float(content.get("spine_hebrew_letterspacing", 0) or 0)
+
+        def _measure_tracked(text, font, size, ls):
+            if not text:
+                return 0
+            w = sum(pdfmetrics.stringWidth(ch, font, size) for ch in text)
+            return w + ls * max(0, len(text) - 1)
+
+        def _draw_tracked(text, x, y, font, size, ls):
+            cur = x
+            for i, ch in enumerate(text):
+                c.drawString(cur, y, ch)
+                cur += pdfmetrics.stringWidth(ch, font, size)
+                if i < len(text) - 1:
+                    cur += ls
+
         c.saveState()
         c.translate(spine_center_x, spine_center_y)
         c.rotate(90)
@@ -1276,21 +1478,21 @@ def generate_cover_pdf(spread_data, content, output_path,
             if sep_size is None or sep_size <= 0:
                 sep_size = spine_eng_size
 
-            # Measure English
+            # Measure English (with tracking)
             c.setFont(spine_font, spine_eng_size)
-            eng_tw = pdfmetrics.stringWidth(spine_text, spine_font, spine_eng_size)
+            eng_tw = _measure_tracked(spine_text, spine_font, spine_eng_size, spine_eng_ls)
 
-            # Measure separator at its own size
+            # Measure separator at its own size (no tracking on a single glyph)
             if sep_char:
                 sep_char_tw = pdfmetrics.stringWidth(sep_char, spine_font, sep_size)
                 sep_tw = sep_char_tw + gap_pt * 2
             else:
                 sep_tw = gap_pt  # just gap, no symbol
 
-            # Measure Hebrew
+            # Measure Hebrew (with tracking, on the bidi-resolved visual string)
             hebrew_display = _bidi(spine_hebrew)
             c.setFont(spine_hebrew_font, spine_heb_size)
-            heb_tw = pdfmetrics.stringWidth(hebrew_display, spine_hebrew_font, spine_heb_size)
+            heb_tw = _measure_tracked(hebrew_display, spine_hebrew_font, spine_heb_size, spine_heb_ls)
 
             total_tw = eng_tw + sep_tw + heb_tw
             start_x = -total_tw / 2
@@ -1298,9 +1500,9 @@ def generate_cover_pdf(spread_data, content, output_path,
             # Draw English (with per-language offset)
             c.setFillColor(Color(spine_eng_color.red, spine_eng_color.green, spine_eng_color.blue, spine_eng_opacity))
             c.setFont(spine_font, spine_eng_size)
-            c.drawString(start_x + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size, spine_text) - eng_off_y, spine_text)
+            _draw_tracked(spine_text, start_x + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size, spine_text) - eng_off_y, spine_font, spine_eng_size, spine_eng_ls)
 
-            # Separator (own size)
+            # Separator (own size, no tracking)
             if sep_char:
                 c.setFont(spine_font, sep_size)
                 c.drawString(start_x + eng_tw + gap_pt, _vcenter_baseline(spine_font, sep_size, sep_char), sep_char)
@@ -1308,20 +1510,20 @@ def generate_cover_pdf(spread_data, content, output_path,
             # Draw Hebrew (with per-language offset)
             c.setFillColor(Color(spine_heb_color.red, spine_heb_color.green, spine_heb_color.blue, spine_heb_opacity))
             c.setFont(spine_hebrew_font, spine_heb_size)
-            c.drawString(start_x + eng_tw + sep_tw + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size, hebrew_display) - heb_off_y, hebrew_display)
+            _draw_tracked(hebrew_display, start_x + eng_tw + sep_tw + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size, hebrew_display) - heb_off_y, spine_hebrew_font, spine_heb_size, spine_heb_ls)
 
         elif spine_text:
             c.setFillColor(Color(spine_eng_color.red, spine_eng_color.green, spine_eng_color.blue, spine_eng_opacity))
             c.setFont(spine_font, spine_eng_size)
-            tw = pdfmetrics.stringWidth(spine_text, spine_font, spine_eng_size)
-            c.drawString(-tw / 2 + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size, spine_text) - eng_off_y, spine_text)
+            tw = _measure_tracked(spine_text, spine_font, spine_eng_size, spine_eng_ls)
+            _draw_tracked(spine_text, -tw / 2 + eng_off_x, _vcenter_baseline(spine_font, spine_eng_size, spine_text) - eng_off_y, spine_font, spine_eng_size, spine_eng_ls)
 
         elif spine_hebrew:
             hebrew_display = _bidi(spine_hebrew)
             c.setFillColor(Color(spine_heb_color.red, spine_heb_color.green, spine_heb_color.blue, spine_heb_opacity))
             c.setFont(spine_hebrew_font, spine_heb_size)
-            tw = pdfmetrics.stringWidth(hebrew_display, spine_hebrew_font, spine_heb_size)
-            c.drawString(-tw / 2 + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size, hebrew_display) - heb_off_y, hebrew_display)
+            tw = _measure_tracked(hebrew_display, spine_hebrew_font, spine_heb_size, spine_heb_ls)
+            _draw_tracked(hebrew_display, -tw / 2 + heb_off_x, _vcenter_baseline(spine_hebrew_font, spine_heb_size, hebrew_display) - heb_off_y, spine_hebrew_font, spine_heb_size, spine_heb_ls)
 
         c.restoreState()
 

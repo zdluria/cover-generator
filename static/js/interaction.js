@@ -692,10 +692,14 @@ class InteractionManager {
             case 'Delete':
             case 'Backspace':
                 e.preventDefault();
-                const elements = this.opts.getElements();
-                for (const el of this.selectedElements) {
-                    const idx = elements.indexOf(el);
-                    if (idx !== -1) elements.splice(idx, 1);
+                // Delete via the host's onDelete callback so it can remove from
+                // the right underlying array (form vs freeform). The previous
+                // approach spliced the result of getElements() — which is a
+                // freshly-spread copy, so nothing actually got removed.
+                if (this.opts.onDelete) {
+                    for (const el of [...this.selectedElements]) {
+                        this.opts.onDelete(el);
+                    }
                 }
                 this.selectedElements = [];
                 this.opts.onSelect(null);

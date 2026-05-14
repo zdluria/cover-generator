@@ -255,6 +255,31 @@ class CoverCanvas {
             if (spineLangMode === 'english_only') spineHebrew = '';
             else if (spineLangMode === 'hebrew_only') spineText = '';
 
+            // Tracking (letter spacing) — pt → px, applied as gap between glyphs.
+            // Separator gets no tracking (single glyph).
+            const spineEngLs = (this.content.spine_letterspacing || 0) * this.dpi / 72;
+            const spineHebLs = (this.content.spine_hebrew_letterspacing || 0) * this.dpi / 72;
+            const measureTracked = (str, ls) => {
+                if (!str) return 0;
+                const chars = [...str];
+                let w = 0;
+                for (const ch of chars) w += ctx.measureText(ch).width;
+                return w + ls * Math.max(0, chars.length - 1);
+            };
+            // Draws chars left-to-right starting at xStart. For RTL scripts pass
+            // a pre-reversed string (visual order); we explicitly use ltr here so
+            // the browser doesn't bidi-reorder our manual placement.
+            const drawTracked = (str, xStart, y, ls) => {
+                if (!str) return 0;
+                const chars = [...str];
+                let x = xStart;
+                for (let i = 0; i < chars.length; i++) {
+                    ctx.fillText(chars[i], x, y);
+                    x += ctx.measureText(chars[i]).width + (i < chars.length - 1 ? ls : 0);
+                }
+                return x - xStart;
+            };
+
             // Em-box centering for the canvas preview — robust for any font/text
             // pair (the canvas's native 'middle' baseline always centers the
             // rendered glyphs on the rotation origin). The PDF generator uses
@@ -273,9 +298,9 @@ class CoverCanvas {
                 const gapPx = (this.content.spine_separator_gap != null ? this.content.spine_separator_gap : 10) * this.dpi / 72;
                 const sepFontSize = ((this.content.spine_separator_size || 9)) * this.dpi / 72;
 
-                // Measure widths for composite layout
+                // Measure widths for composite layout (with tracking)
                 ctx.font = `${spineEngItalic}${spineEngWeight} ${spineEngSize}px ${spineEngFont}`;
-                const engTw = ctx.measureText(spineText).width;
+                const engTw = measureTracked(spineText, spineEngLs);
 
                 let sepTw = 0;
                 if (sepChar) {
@@ -285,10 +310,11 @@ class CoverCanvas {
                     sepTw = gapPx; // just gap, no symbol
                 }
 
+                // Hebrew rendered manually char-by-char in visual order (reversed),
+                // so we measure on the same reversed string to keep widths in sync.
                 ctx.font = `${spineHebItalic}${spineHebWeight} ${spineHebSize}px ${spineHebFont}`;
-                ctx.direction = 'rtl';
-                const hebTw = ctx.measureText(spineHebrew).width;
-                ctx.direction = 'ltr';
+                const hebVisual = [...spineHebrew].reverse().join('');
+                const hebTw = measureTracked(hebVisual, spineHebLs);
 
                 const totalW = engTw + sepTw + hebTw;
                 let x = -totalW / 2;
@@ -299,7 +325,8 @@ class CoverCanvas {
                 ctx.fillStyle = spineEngColor;
                 ctx.font = `${spineEngItalic}${spineEngWeight} ${spineEngSize}px ${spineEngFont}`;
                 ctx.textAlign = 'left';
-                ctx.fillText(spineText, x + engOffX, engOffY);
+                ctx.direction = 'ltr';
+                drawTracked(spineText, x + engOffX, engOffY, spineEngLs);
 
                 if (sepChar) {
                     ctx.font = `400 ${sepFontSize}px ${spineEngFont}`;
@@ -309,9 +336,7 @@ class CoverCanvas {
                 ctx.globalAlpha = spineHebOpacity;
                 ctx.fillStyle = spineHebColor;
                 ctx.font = `${spineHebItalic}${spineHebWeight} ${spineHebSize}px ${spineHebFont}`;
-                ctx.direction = 'rtl';
-                ctx.fillText(spineHebrew, x + engTw + sepTw + hebOffX, hebOffY);
-                ctx.direction = 'ltr';
+                drawTracked(hebVisual, x + engTw + sepTw + hebOffX, hebOffY, spineHebLs);
                 ctx.globalAlpha = 1;
 
                 this._spineLayout = {
@@ -324,8 +349,10 @@ class CoverCanvas {
                 ctx.globalAlpha = spineEngOpacity;
                 ctx.fillStyle = spineEngColor;
                 ctx.font = `${spineEngItalic}${spineEngWeight} ${spineEngSize}px ${spineEngFont}`;
-                ctx.textAlign = 'center';
-                ctx.fillText(spineText, engOffX, engOffY);
+                ctx.textAlign = 'left';
+                ctx.direction = 'ltr';
+                const engW = measureTracked(spineText, spineEngLs);
+                drawTracked(spineText, -engW / 2 + engOffX, engOffY, spineEngLs);
                 ctx.globalAlpha = 1;
                 this._spineLayout = {
                     spineCX, spineCY, spineX, spineW, topTrim, bottomTrim,
@@ -336,10 +363,11 @@ class CoverCanvas {
                 ctx.globalAlpha = spineHebOpacity;
                 ctx.fillStyle = spineHebColor;
                 ctx.font = `${spineHebItalic}${spineHebWeight} ${spineHebSize}px ${spineHebFont}`;
-                ctx.textAlign = 'center';
-                ctx.direction = 'rtl';
-                ctx.fillText(spineHebrew, hebOffX, hebOffY);
+                ctx.textAlign = 'left';
                 ctx.direction = 'ltr';
+                const hebVisual1 = [...spineHebrew].reverse().join('');
+                const hebW = measureTracked(hebVisual1, spineHebLs);
+                drawTracked(hebVisual1, -hebW / 2 + hebOffX, hebOffY, spineHebLs);
                 ctx.globalAlpha = 1;
                 this._spineLayout = {
                     spineCX, spineCY, spineX, spineW, topTrim, bottomTrim,
